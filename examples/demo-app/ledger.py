@@ -7,9 +7,18 @@ Entries are stored as JSON in the file pointed to by LEDGER_FILE
 import argparse
 import json
 import os
+import sys
 from pathlib import Path
 
 DEFAULT_FILE = Path(__file__).resolve().parent / "ledger.json"
+
+
+class LedgerError(ValueError):
+    """The ledger file exists but cannot be read as a JSON list.
+
+    Raised instead of silently treating a corrupt file as empty: a
+    corrupt ledger must never be overwritten by the next ``add``.
+    """
 
 
 def ledger_path() -> Path:
@@ -22,9 +31,16 @@ def load_entries() -> list[dict]:
         return []
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return []
-    return data if isinstance(data, list) else []
+    except UnicodeDecodeError as exc:
+        raise LedgerError(f"ledger file {path} is not valid UTF-8: {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise LedgerError(f"ledger file {path} is not valid JSON: {exc}") from exc
+    if not isinstance(data, list):
+        raise LedgerError(
+            f"ledger file {path} must contain a JSON list, "
+            f"got {type(data).__name__}"
+        )
+    return data
 
 
 def save_entries(entries: list[dict]) -> None:
@@ -68,12 +84,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    if args.command == "add":
-        return cmd_add(args.amount, args.label)
-    if args.command == "list":
-        return cmd_list()
-    if args.command == "total":
-        return cmd_total()
+    try:
+        if args.command == "add":
+            return cmd_add(args.amount, args.label)
+        if args.command == "list":
+            return cmd_list()
+        if args.command == "total":
+            return cmd_total()
+    except LedgerError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     return 2
 
 
