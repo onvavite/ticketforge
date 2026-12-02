@@ -26,17 +26,17 @@ TicketForge automates the full ticket lifecycle:
 ## How to run
 
 ```bash
-ticketforge run --ticket 42            # full pipeline on issue #42
-ticketforge run --ticket 42 --dry-run  # plan only, no writes
-ticketforge gate --run <run-id>        # re-evaluate the quality gate
-ticketforge monitor --once             # one synthetic check pass
+python -m ticketforge run --ticket 42 --out evidence/runs/<run-id>/   # full pipeline on issue #42
+python -m ticketforge run --ticket 42 --dry-run --out evidence/runs/<run-id>/  # plan only, no writes
+python -m ticketforge gate --out evidence/runs/<run-id>/gate-verdict.json      # re-evaluate the quality gate
+python -m ticketforge monitor --once --out evidence/runs/<run-id>/monitor-report.json  # one synthetic check pass
 ```
 
 ## Rules (binding)
 
 - **Verify before you claim**: no run, review, or coverage is "verified" without a real artifact (log, test report, receipt). See `AGENTS.md` rule 2.
 - **Evidence or it didn't happen**: every run writes `evidence/runs/<run-id>/`. No evidence = stage not done.
-- **Gate is hard**: High/Medium findings block merge; Low findings are reported, not blocking.
+- **Gate is hard**: valid High/Medium findings block merge; Low findings are reported, not blocking; coverage ≥ 0.80 is required; a refused gate exits 3.
 - **Stdlib first**: core package is Python 3.11+ stdlib only; any new dependency needs written justification.
 - **0 $**: no paid service is required to run the factory.
 - **Secrets**: never in chat, code, logs, or evidence. Environment / CI secrets only.
@@ -44,8 +44,8 @@ ticketforge monitor --once             # one synthetic check pass
 ## Outputs
 
 - A pull request linked to the ticket, with plan + evidence.
-- `evidence/runs/<run-id>/` artifacts: `intake.json`, `plan.md`, `diffstat.txt`, `tests.xml`, `review.json`, `gate.json`.
-- Gate verdict: `PASS` or `FAIL` with the blocking findings listed.
+- `evidence/runs/<run-id>/` artifacts: `ticket.json`, `investigation.md`, `plan.md`, `diffstat.txt`, `tests.xml`, `review.json`, `gate-verdict.json`, `monitor-report.json`, `run.json`.
+- Gate verdict: `PASS` or `FAIL` with the blocking findings listed; a refused gate exits 3.
 
 ## Repo map
 
