@@ -1,0 +1,20 @@
+%% TicketForge — ticket to merge pipeline
+%% Source of truth for docs/diagrams/pipeline.svg (rendered with render.py via mermaid.ink).
+%% Stage numbers, commands, artifacts and gate rules are taken from docs/pipeline.md (brief contract).
+%% CLI: python -m ticketforge <cmd> --out <path>. Exit codes: 0 ok, 2 usage, 1 failure, 3 gate refused.
+flowchart LR
+    A["1 · Intake<br/>python -m ticketforge run --ticket N<br/>ticket.json"] --> B["2 · Investigate<br/>Codebase Wisdom<br/>investigation.md"]
+    B --> C["3 · Plan<br/>plan.md"]
+    C --> D["4 · Implement<br/>minimal edits<br/>diffstat.txt"]
+    D --> E["5 · TestGen<br/>new tests + suite<br/>tests.xml"]
+    E --> F["6 · Review<br/>local + Qodo<br/>review.json"]
+    F --> G{"7 · Quality gate<br/>gate.py<br/>gate-verdict.json<br/>valid High/Medium open,<br/>tests failing,<br/>or coverage < 0.80?"}
+    G -- "FAIL (exit 3)" --> R["9 · Resolve loop<br/>fix, re-test, re-review"]
+    R --> G
+    G -- "PASS" --> H["8 · PR<br/>ticket + plan +<br/>evidence + gate"]
+    H --> M["10 · Approve + merge<br/>CI green + gate PASS<br/>+ approval label"]
+    M --> J["11 · Monitor<br/>hourly synthetic checks<br/>monitor-report.json"]
+
+    style G fill:#f8d7da,stroke:#a00
+    style R fill:#fff3cd,stroke:#b58900
+    style M fill:#d4edda,stroke:#0a0
