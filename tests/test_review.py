@@ -14,6 +14,7 @@ Real rules under test (``ticketforge/review.py``): hardcoded secret
 
 import json
 import os
+import subprocess
 import sys
 import unittest
 
@@ -34,6 +35,19 @@ def _run_review(tmp, target, ticket_json):
     proc = helpers.run_cli([
         "review", "--target", target, "--ticket", ticket_json, "--out", out])
     return proc, out
+
+
+def _git(repo, *args):
+    proc = subprocess.run(["git", "-C", repo, *args],
+                          capture_output=True, text=True, timeout=60,
+                          check=False)
+    assert proc.returncode == 0, f"git {args} failed: {proc.stderr}"
+    return proc
+
+
+def _commit(repo, message):
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", message)
 
 
 class TestReviewNominal(unittest.TestCase):
@@ -204,6 +218,121 @@ class TestReviewGitRepo(unittest.TestCase):
                             json.dumps(data["findings"])[:600]))
         self.assertEqual(uncovered[0]["severity"], "Medium")
         self.assertTrue(uncovered[0]["valid"])
+
+
+class TestReviewDiffBase(unittest.TestCase):
+    """`review --diff-base <sha>`: only what changed since the base is
+    reviewed — the PR scope used by the gate workflow."""
+
+    def setUp(self):
+        self.tmp = helpers.tmpdir(self)
+        self.ticket_json = _intake_ticket(self.tmp)
+        self.repo = helpers.make_git_repo(os.path.join(self.tmp, "repo"))
+        self.base_sha = _git(self.repo, "rev-parse", "HEAD").stdout.strip()
+
+    def _review_diff_base(self, base_sha=None):
+        out = os.path.join(self.tmp, "review-out", "review.json")
+        proc = helpers.run_cli([
+            "review", "--target", self.repo, "--ticket", self.ticket_json,
+            "--diff-base", base_sha or self.base_sha, "--out", out])
+        return proc, out
+
+    def test_diff_base_flags_secret_added_after_base(self):
+        with open(os.path.join(self.repo, "calc.py"), "a") as fh:
+            fh.write('\napi_key = "supersecret123"\n')
+        _commit(self.repo, "add secret")
+        proc, path = self._review_diff_base()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = helpers.read_json(path)
+        secrets = [f for f in data["findings"]
+                   if "secret" in f["message"] and f["file"] == "calc.py"]
+        self.assertTrue(secrets, "diff-base review missed the added secret: {}".format(
+            json.dumps(data["findings"])[:600]))
+        self.assertEqual(secrets[0]["severity"], "High")
+        self.assertTrue(secrets[0]["valid"])
+
+    def test_diff_base_ignores_secret_on_unchanged_lines(self):
+        # Secret present since the base commit, on a line the PR does not
+        # touch: pre-existing debt must not block the PR.
+        with open(os.path.join(self.repo, "calc.py"), "a") as fh:
+            fh.write('\napi_key = "supersecret123"\n')
+        _commit(self.repo, "add secret (base)")
+        base_sha = _git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        with open(os.path.join(self.repo, "calc.py"), "a") as fh:
+            fh.write("\n\ndef extra():\n    return 1\n")
+        _commit(self.repo, "add clean helper")
+        proc, path = self._review_diff_base(base_sha)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = helpers.read_json(path)
+        secrets = [f for f in data["findings"] if "secret" in f["message"]]
+        self.assertEqual(secrets, [],
+                         f"pre-existing secret must not block the PR: {secrets!r}")
+
+    def test_diff_base_flags_todo_added_after_base(self):
+        with open(os.path.join(self.repo, "calc.py"), "a") as fh:
+            fh.write("\n\n# TODO: remove this before merge\n")
+        _commit(self.repo, "add todo")
+        proc, path = self._review_diff_base()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = helpers.read_json(path)
+        todos = [f for f in data["findings"] if "marker" in f["message"]]
+        self.assertTrue(todos, "diff-base review missed the added TODO: {}".format(
+            json.dumps(data["findings"])[:600]))
+        self.assertEqual(todos[0]["severity"], "Medium")
+        self.assertTrue(todos[0]["valid"])
+
+    def test_diff_base_unknown_base_exits_2(self):
+        proc, _path = self._review_diff_base("0" * 40)
+        self.assertEqual(proc.returncode, helpers.USAGE_EXIT,
+                         proc.stdout + proc.stderr)
+
+
+class TestReviewPrecision(unittest.TestCase):
+    """The reviewer flags real code, not fixture text inside strings."""
+
+    def setUp(self):
+        self.tmp = helpers.tmpdir(self)
+        self.ticket_json = _intake_ticket(self.tmp)
+
+    def test_secret_text_inside_string_literal_not_flagged(self):
+        target = helpers.make_target(os.path.join(self.tmp, "target"), {
+            "calc.py": (
+                '"""Tiny calculator."""\n'
+                "\n"
+                'NOTE = "api_key = \'supersecret123\'"\n'
+                "\n"
+                "\n"
+                "def add(a, b):\n"
+                "    return a + b\n"
+            ),
+            "tests/__init__.py": "",
+        })
+        proc, path = _run_review(self.tmp, target, self.ticket_json)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = helpers.read_json(path)
+        secrets = [f for f in data["findings"] if "secret" in f["message"]]
+        self.assertEqual(secrets, [],
+                         f"string-literal text must not be flagged: {secrets!r}")
+
+    def test_todo_text_inside_string_literal_not_flagged(self):
+        target = helpers.make_target(os.path.join(self.tmp, "target"), {
+            "calc.py": (
+                '"""Tiny calculator."""\n'
+                "\n"
+                'NOTE = "# TODO: remove this marker"\n'
+                "\n"
+                "\n"
+                "def add(a, b):\n"
+                "    return a + b\n"
+            ),
+            "tests/__init__.py": "",
+        })
+        proc, path = _run_review(self.tmp, target, self.ticket_json)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        data = helpers.read_json(path)
+        todos = [f for f in data["findings"] if "marker" in f["message"]]
+        self.assertEqual(todos, [],
+                         f"string-literal text must not be flagged: {todos!r}")
 
 
 class TestReviewErrors(unittest.TestCase):
