@@ -31,11 +31,11 @@ Look at `examples/demo-app/` — the small app the factory works on first. Every
 ## Stop 6 — Run it (hands-on)
 
 ```bash
-ticketforge run --ticket 42 --dry-run   # intake + investigate + plan, no writes
-ticketforge run --ticket 42            # full pipeline
+python -m ticketforge run --ticket 42 --dry-run --out evidence/runs/<run-id>/   # intake + investigate + plan, no writes
+python -m ticketforge run --ticket 42 --out evidence/runs/<run-id>/            # full pipeline
 ```
 
-Check the evidence afterwards: `evidence/runs/<run-id>/` — `intake.json`, `plan.md`, `tests.xml`, `review.json`, `gate.json`.
+Check the evidence afterwards: `evidence/runs/<run-id>/` — `ticket.json`, `plan.md`, `tests.xml`, `review.json`, `gate-verdict.json`.
 
 ## Where to go next
 
