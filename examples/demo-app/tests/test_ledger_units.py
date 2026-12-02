@@ -9,7 +9,7 @@ import os
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -65,11 +65,27 @@ class LedgerUnitsTestCase(unittest.TestCase):
 
     def test_load_entries_bad_json(self):
         Path(os.environ["LEDGER_FILE"]).write_text("{not json", encoding="utf-8")
-        self.assertEqual(ledger.load_entries(), [])
+        with self.assertRaises(ledger.LedgerError):
+            ledger.load_entries()
 
     def test_load_entries_not_a_list(self):
         Path(os.environ["LEDGER_FILE"]).write_text('{"a": 1}', encoding="utf-8")
-        self.assertEqual(ledger.load_entries(), [])
+        with self.assertRaises(ledger.LedgerError):
+            ledger.load_entries()
+
+    def test_corrupt_ledger_not_overwritten_on_add(self):
+        path = Path(os.environ["LEDGER_FILE"])
+        path.write_text("{not json", encoding="utf-8")
+        with self.assertRaises(ledger.LedgerError):
+            ledger.cmd_add(9.99, "should-not-save")
+        self.assertEqual(path.read_text(encoding="utf-8"), "{not json")
+        buf = io.StringIO()
+        with redirect_stderr(buf):
+            self.assertEqual(
+                ledger.main(["add", "--amount", "9.99", "--label", "x"]), 1
+            )
+        self.assertIn("error:", buf.getvalue())
+        self.assertEqual(path.read_text(encoding="utf-8"), "{not json")
 
 
 if __name__ == "__main__":
