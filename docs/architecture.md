@@ -23,28 +23,28 @@ TicketForge is a small Python CLI (`ticketforge`) plus GitHub Actions glue. One 
 | Module | Responsibility | Input → Output |
 | --- | --- | --- |
 | `cli.py` | Argument parsing, subcommands, exit codes | argv → stage dispatch |
-| `intake.py` | Parse ticket; extract requirements, acceptance criteria, constraints | issue body → `Intake` (+ `NEEDS-CLARIFICATION` if underspecified) |
-| `investigate.py` | Codebase Wisdom: relevant files, call graph slice, tests, conventions | repo + intake → `Investigation` |
+| `intake.py` | Parse ticket; extract requirements, acceptance criteria, constraints | issue body → `ticket.json` (+ `NEEDS-CLARIFICATION` if underspecified) |
+| `investigate.py` | Codebase Wisdom: relevant files, call graph slice, tests, conventions | repo + ticket → `investigation.md` |
 | `plan.py` | Concrete implementation plan (files, tests, risks) | investigation → `Plan` |
 | `implement.py` | Minimal focused edits per plan | plan → working-tree diff |
 | `testgen.py` | Generate/extend tests; run test suite | diff → `tests.xml` |
 | `review.py` | Local review (style, correctness, security surface) + Qodo handoff | diff → `review.json` |
-| `gate.py` | Quality-gate verdict from evidence | review + tests → `gate.json` (`PASS`/`FAIL`) |
+| `gate.py` | Quality-gate verdict from evidence | review + tests → `gate-verdict.json` (`PASS`/`FAIL`) |
 | `pr.py` | Open/update PR with ticket link, plan, evidence | gate PASS → PR |
 | `resolve.py` | Loop over review findings: fix → re-test → re-review | findings → new gate verdict |
-| `monitor.py` | Synthetic post-merge checks | merged PR → monitor report |
+| `monitor.py` | Synthetic post-merge checks | merged PR → `monitor-report.json` |
 
-Each module is independently testable and independently runnable from the CLI (`ticketforge <stage> ...`). Stages communicate through plain dataclasses / JSON files in the run's evidence directory — no shared mutable state, no database.
+Each module is independently testable and independently runnable from the CLI (`python -m ticketforge <cmd> --out <path>`). Stages communicate through plain dataclasses / JSON files in the run's evidence directory — no shared mutable state, no database.
 
 ### Evidence (`evidence/`)
 
 Every run gets `evidence/runs/<run-id>/`:
 
 ```
-intake.json  plan.md  diffstat.txt  tests.xml  review.json  gate.json  run.json
+ticket.json  investigation.md  plan.md  diffstat.txt  tests.xml  review.json  gate-verdict.json  run.json
 ```
 
-`run.json` is the run manifest (ticket, branch, SHAs, stage timings, verdicts). Schemas live in `evidence/schemas/` (to be added). Run contents are gitignored; only schemas and the README are committed.
+`run.json` is the run manifest (ticket, branch, SHAs, stage timings, verdicts). Schemas live in `evidence/schemas/`. Run contents are gitignored; only schemas and the README are committed.
 
 ### CI (`.github/workflows/`)
 
@@ -56,7 +56,7 @@ intake.json  plan.md  diffstat.txt  tests.xml  review.json  gate.json  run.json
 
 ### Qodo (`qodo/`)
 
-Qodo review configuration for the factory's own PRs: review rules, severity mapping (High/Medium block, Low report-only), and the approval-label contract the gate reads. See `qodo/README.md` (to be added).
+Qodo review configuration for the factory's own PRs: review rules, severity mapping (valid High/Medium block, Low report-only, coverage ≥ 0.80), and the approval-label contract the gate reads. See `qodo/README.md`.
 
 ## Design decisions
 
