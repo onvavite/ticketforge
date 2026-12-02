@@ -16,12 +16,16 @@ Every stage verifies its own output before the pipeline moves on. Nothing merges
 ## Quick start
 
 ```bash
-pip install ticketforge          # (packaging in progress)
-ticketforge run --ticket 42      # run the full factory on issue #42
-ticketforge run --ticket 42 --dry-run
+python -m ticketforge run examples/demo-ticket.md --target examples/demo-app
+python -m ticketforge run examples/demo-ticket.md --target examples/demo-app --dry-run
+python -m ticketforge monitor --once --target .
+python -m ticketforge gate --review evidence/runs/<run-id>/review.json --tests-pass true --coverage 0.92
 ```
 
-Requires Python 3.11+. Stdlib first — no heavy dependencies for the core pipeline.
+Requires Python 3.11+. Stdlib only — no runtime dependency for the core pipeline.
+`python -m ticketforge.cli` is an alias of `python -m ticketforge` (used by CI).
+
+Exit codes: 0 ok, 2 usage / invalid input, 1 pipeline failure, 3 gate refused.
 
 ## Architecture
 
@@ -45,7 +49,11 @@ qodo/                 # Qodo review configuration
 
 ## Status
 
-Scaffold in progress — see the `scaffold` branch. Submission deadline: 2 Dec 2026, midnight PT.
+Pipeline implemented (branch `pipeline`): all 11 CLI commands work end to end
+against the demo app — intake, investigate, plan, implement (deterministic
+change engine: add-function / add-cli-flag / add-validation), testgen, review,
+resolve, gate, pr (via `gh api`), monitor, run. Submission deadline:
+2 Dec 2026, midnight PT.
 
 ## License
 

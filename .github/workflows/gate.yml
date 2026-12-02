@@ -9,4 +9,4 @@ jobs:
         with:
           python-version: "3.11"
       # Recompute the gate from PR evidence; fails the check on FAIL.
-      - run: python -m ticketforge.cli gate --pr ${{ github.event.pull_request.number }}
+      - run: python -m ticketforge gate --pr ${{ github.event.pull_request.number }}

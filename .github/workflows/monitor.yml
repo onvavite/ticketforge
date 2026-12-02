@@ -11,4 +11,4 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: python -m ticketforge.cli monitor --once
+      - run: python -m ticketforge monitor --once --target .
