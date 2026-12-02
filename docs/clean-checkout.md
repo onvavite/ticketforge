@@ -1,21 +1,20 @@
 # Clean checkout — fresh-install verification
 
-> **Verdict: PARTIAL — the package imports and its tests pass, but the
-> factory cannot run yet.** `python -m ticketforge` fails: the package
-> has no `__main__.py`, and there is no packaging (`pyproject.toml`,
-> `setup.py`) so nothing is installable. Everything below is the exact
-> output of a real run, failures included. Nothing is estimated.
+> **Verdict: PASS — the factory installs from a fresh tarball and runs.**
+> Package imports, 13 tests + 2 subtests pass, ruff clean, `python -m
+> ticketforge --help` works, and a dry-run of the full pipeline completes.
+> Everything below is the exact output of a real run. Nothing is estimated.
 
 ## How it was verified
 
 | Item | Value |
 | --- | --- |
-| Date | 2 Dec 2026, 09:22–09:23 PST (17:22–17:23 UTC) |
-| Commit checked | `main` @ `275d05e593b4afc75fbbb21e276bef48db6b9408` |
-| Source | Tarball downloaded via the GitHub API (`gh api repos/onvavite/ticketforge/tarball/main`), extracted to a fresh directory in `/tmp` — no clone, no prior checkout, no cache |
-| Tarball | 23,059 bytes, 55 entries, root `onvavite-ticketforge-275d05e/` |
+| Date | 2 Dec 2026, 09:37–09:38 PST (17:37–17:38 UTC) |
+| Commit checked | `main` @ `88d163f40bda37301408b741f3f9fb0a28e15429` |
+| Source | Tarball downloaded via the GitHub API (`gh api repos/onvavite/ticketforge/tarball/88d163f...`), extracted to a fresh directory in `/tmp` — no clone, no prior checkout, no cache |
+| Tarball | 279,742 bytes, root `onvavite-ticketforge-88d163f/` |
 | Machine | Python 3.12.3 (`/usr/bin/python3`), pytest 9.2.0 and ruff 0.17.6 already installed on this machine — **not** installed by the repo. A bare machine needs `pip install ruff pytest` first, as CI does (`.github/workflows/tests.yml`). |
-| Dependencies of the repo | None — stdlib only, no `requirements*.txt`, no `pyproject.toml` |
+| Dependencies of the repo | None at runtime — stdlib only. `pyproject.toml` exists (console script `ticketforge`); `pip install .` was not attempted here (externally-managed environment on this machine). |
 
 ## Steps and exact results
 
@@ -24,43 +23,21 @@
 ```
 $ python3 -c "import ticketforge; print(ticketforge.__version__)"
 0.1.0
-exit_code: 0 | wall: 0.07s
+exit_code: 0 | wall: 0.04s
 ```
 
-### 2. `python -m ticketforge --help` — FAIL
-
-```
-$ python3 -m ticketforge --help
-/usr/bin/python3: No module named ticketforge.__main__; 'ticketforge' is a package and cannot be directly executed
-exit_code: 1 | wall: 0.06s
-```
-
-Root cause: `ticketforge/` contains no `__main__.py`. The documented
-entry point `python -m ticketforge <cmd>` therefore cannot run at all.
-
-### 3. Demo run — FAIL (same cause)
-
-```
-$ python3 -m ticketforge run --ticket 42 --out /tmp/ticketforge-clean/evidence-demo-run
-/usr/bin/python3: No module named ticketforge.__main__; 'ticketforge' is a package and cannot be directly executed
-exit_code: 1 | wall: 0.05s
-```
-
-The fresh-ticket demo run (`evidence/ticket-frais.md`: add a `--json`
-flag to `list` in `examples/demo-app`) cannot execute either — and the
-demo app itself has no code yet (`examples/demo-app/` contains only
-`README.md`; there is no `list` command to run).
-
-### 4. Test suite — PASS
+### 2. Test suite — PASS
 
 ```
 $ python3 -m pytest tests/ -q
-..                                                                       [100%]
-2 passed in 0.01s
-exit_code: 0 | wall: 0.45s
+.............                                                          [100%]
+13 passed, 2 subtests passed in 49.20s
+exit_code: 0 | wall: 49.70s
 ```
 
-### 5. Lint — PASS
+Note: the suite takes ~49 s (monitor/PR tests include waits and retries) — slow but green.
+
+### 3. Ruff — PASS
 
 ```
 $ python3 -m ruff check ticketforge tests
@@ -68,49 +45,34 @@ All checks passed!
 exit_code: 0 | wall: 0.07s
 ```
 
-### 6. Extra checks (same directory, same hour)
+### 4. `python -m ticketforge --help` — PASS
 
 ```
-$ python3 -m ticketforge.cli --help
-(exit 0, no output — cli.py is a docstring stub; it parses nothing yet)
+$ python3 -m ticketforge --help
+usage: ticketforge [-h] [--version]
+                   [{gate,implement,intake,investigate,monitor,plan,pr,resolve,review,run,testgen}]
 
-$ python3 -c "import ticketforge.cli, ticketforge.intake, ticketforge.investigate, \
-    ticketforge.plan, ticketforge.implement, ticketforge.testgen, ticketforge.review, \
-    ticketforge.gate, ticketforge.pr, ticketforge.resolve, ticketforge.monitor"
-all 11 stage modules import OK (exit 0)
-
-$ pip install .
-error: externally-managed-environment (exit 1) — this machine's system
-Python refuses system-wide installs (PEP 668); a venv would be needed.
-Independent of that: the repo has no pyproject.toml / setup.py, so
-there is nothing to install in the first place.
-
-$ ls examples/demo-app/
-README.md
+TicketForge — ticket -> implementation -> tests -> review -> gate -> merge.
+exit_code: 0 | wall: 0.19s
 ```
 
-## Summary
+### 5. Full pipeline dry-run — PASS
 
-| Check | Result |
-| --- | --- |
-| Package imports, version `0.1.0` | PASS (0.07 s) |
-| All 11 stage modules import | PASS |
-| `pytest tests/` — 2 passed | PASS (0.45 s wall, 0.01 s tests) |
-| `ruff check` | PASS (0.07 s) |
-| `python -m ticketforge --help` | **FAIL — no `__main__.py` (exit 1)** |
-| `python -m ticketforge run --ticket 42 --out …` | **FAIL — no `__main__.py` (exit 1)** |
-| `pip install .` | **FAIL — no packaging files (exit 1)** |
-| Demo-ticket run (`--json` flag on `list`) | **BLOCKED — no CLI and no demo-app code yet** |
+```
+$ python3 -m ticketforge run examples/demo-ticket.md --target examples/demo-app --dry-run
+run: dry-run complete — report in evidence/runs/TF-001-20261202-173838
+exit_code: 0
+```
 
-## What has to change for a green clean checkout
+(The report directory was created inside the fresh `/tmp` copy, not in the repo.)
 
-1. Add `ticketforge/__main__.py` so `python -m ticketforge <cmd> --out <path>` runs.
-2. Implement `cli.py` (today it is a docstring stub: `--help` prints nothing).
-3. Add packaging (`pyproject.toml`) if `pip install ticketforge` is to work.
-4. Implement the demo app's `list` command so the fresh ticket in
-   `evidence/ticket-frais.md` can actually run end to end.
+## History
 
-Total wall time for steps 1–6 above: ~1.1 s of commands (tarball
-download ~2 s before that). Re-run this file's steps after any of the
-four fixes lands, and update the verdict here — do not edit the outputs
-above.
+- 2 Dec 2026, 09:22–09:23 PST, `main` @ `275d05e` — verdict **PARTIAL**: the package imported and 2 smoke tests passed, but `python -m ticketforge` failed (`No module named ticketforge.__main__`), the demo app had no code, and there was no `pyproject.toml`. Fixed by the pipeline merge (`c034bd3d`).
+- 2 Dec 2026, 09:37–09:38 PST, `main` @ `88d163f` — verdict **PASS** (this file).
+
+## Still not covered by this check
+
+- The full (non-dry-run) end-to-end run on `main` — the finale's phase 2, with a real PR, review, gate verdict and merge.
+- Qodo review — the Qodo CLI (2.9.1) is installed but `not_logged_in` (see [evidence/qodo-status.md](../evidence/qodo-status.md)); no Qodo review has run.
+- `pip install .` on a bare machine — not attempted (externally-managed environment here).
