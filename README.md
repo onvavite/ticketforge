@@ -27,6 +27,10 @@ Requires Python 3.11+. Stdlib first — no heavy dependencies for the core pipel
 
 See [docs/architecture.md](docs/architecture.md) and [docs/pipeline.md](docs/pipeline.md).
 
+## Guided tour (5 min)
+
+New here? Follow [docs/guided-tour.md](docs/guided-tour.md): the idea → the pipeline → the architecture → the rules → the demo → a first run.
+
 ## Project layout
 
 ```
