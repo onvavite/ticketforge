@@ -16,9 +16,10 @@ Every run writes a machine-readable artifact under `evidence/runs/<run-id>/` (in
 
 ## 4. Quality gate is a hard gate
 
-- **High / Medium findings → fix before merge.** No exceptions, no "fix later" tickets.
+- **Valid High / Medium findings → fix before merge.** No exceptions, no "fix later" tickets.
 - **Low findings → reported, not blocking.** Listed in the PR body and in the evidence artifact.
-- The gate verdict is computed from evidence, never hand-written.
+- **Coverage ≥ 0.80 is required.** Below that, the gate refuses.
+- The gate verdict is computed from evidence, never hand-written. A refused gate exits **3**.
 
 ## 5. Stdlib first
 
@@ -36,7 +37,7 @@ Core package uses Python 3.11+ standard library only. A third-party dependency n
 - Black-compatible formatting (88 cols), `ruff` clean.
 - Docstrings on every public module, class, and function — one line stating what it does, plus inputs/outputs when non-obvious.
 - No dead code, no commented-out code, no TODO without a linked issue number.
-- Errors are explicit: raise with context, never swallow silently. Exit codes: 0 ok, 1 usage error, 2 pipeline failure, 3 gate failure.
+- Errors are explicit: raise with context, never swallow silently. Exit codes: 0 ok, 2 usage error, 1 pipeline failure, 3 gate refused.
 
 ## 8. Secrets
 
