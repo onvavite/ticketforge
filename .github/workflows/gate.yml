@@ -1,9 +1,12 @@
 name: gate
 
-# Quality gate on every PR: run the factory's own review + gate on the
-# repo's demo app, with tests_pass / coverage MEASURED (not asserted):
-# demo tests are run, coverage comes from the factory monitor report.
-# The PR fails if the gate refuses (exit 3).
+# Quality gate on every PR: review + measure the PR checkout itself.
+# The gate refuses (exit 3) when the checkout review has a valid
+# High/Medium finding, tests fail, or coverage is below 0.80.
+# The demo-app run is a separate smoke check only — its findings never
+# feed the gate verdict (Qodo finding bd8c33a3, 2 Dec 2026: the old
+# workflow reviewed only the demo app, so findings in code being merged
+# could not affect the verdict).
 on:
   pull_request:
     branches: [main]
@@ -14,30 +17,45 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Full history so the checkout review can diff the PR
+          # against its base commit.
+          fetch-depth: 0
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Run factory review on the demo app
+      - name: Install lint / test / coverage tools
+        run: python -m pip install --upgrade pip ruff pytest coverage
+      - name: Demo-app smoke check (informational only)
         run: |
           python -m ticketforge intake examples/demo-ticket-add-function.md --out /tmp/gate-work
           python -m ticketforge review \
             --target examples/demo-app \
             --ticket /tmp/gate-work/ticket.json \
+            --out /tmp/gate-work/demo-review.json
+          cat /tmp/gate-work/demo-review.json
+      - name: Review the PR checkout (changed files/lines vs base)
+        run: |
+          python -m ticketforge review \
+            --target . \
+            --ticket /tmp/gate-work/ticket.json \
+            --diff-base "${{ github.event.pull_request.base.sha }}" \
             --out /tmp/gate-work/review.json
           cat /tmp/gate-work/review.json
-      - name: Measure tests + coverage (factory monitor)
+      - name: Measure tests + coverage of the checkout
         run: |
           mkdir -p /tmp/gate-work
-          if python -m unittest discover -s examples/demo-app/tests -t examples/demo-app > /tmp/gate-work/tests.log 2>&1; then
+          if TICKETFORGE_COVERAGE=1 python -m coverage run --parallel-mode -m pytest tests/ -q > /tmp/gate-work/tests.log 2>&1; then
             echo "TESTS_PASS=true" >> "$GITHUB_ENV"
           else
             echo "TESTS_PASS=false" >> "$GITHUB_ENV"
           fi
           tail -5 /tmp/gate-work/tests.log
-          python -m ticketforge monitor --target examples/demo-app --out /tmp/gate-work/monitor-report.json || true
-          python -c "import json; d=json.load(open('/tmp/gate-work/monitor-report.json')); print('COVERAGE={:.4f}'.format(d['coverage']))" >> "$GITHUB_ENV"
-          cat /tmp/gate-work/monitor-report.json
+          python -m coverage combine
+          python -m coverage json -o /tmp/gate-work/coverage.json
+          python -c "import json; print('COVERAGE={:.4f}'.format(json.load(open('/tmp/gate-work/coverage.json'))['totals']['percent_covered'] / 100))" >> "$GITHUB_ENV"
+          python -m coverage report -m
       - name: Run factory gate (fails the PR on refusal, exit 3)
         run: |
           python -m ticketforge gate \
@@ -54,3 +72,4 @@ jobs:
           path: |
             /tmp/gate-work/gate-verdict.json
             /tmp/gate-work/review.json
+            /tmp/gate-work/demo-review.json

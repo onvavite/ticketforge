@@ -10,9 +10,9 @@ Exit 0 when the gate passes, 3 when it refuses.
 Modes (all write ``gate-verdict.json``):
 - ``gate --review <review.json> --tests-pass <true|false> --coverage <float>``
   (contract mode — verdict from the given evidence)
-- ``gate --pr <number>`` (CI mode used by ``gate.yml`` — recompute the gate
-  from the PR: fetch the PR via ``gh api``, review the current checkout,
-  run its tests, measure coverage)
+- ``gate --pr <number>`` (recompute the gate for a PR: fetch the PR via
+  ``gh api``, review the PR checkout — files/lines changed vs the PR
+  base — run its tests, measure coverage)
 - ``gate --run <run-id>`` (recompute from ``evidence/runs/<run-id>/``)
 """
 
@@ -112,11 +112,12 @@ def cmd_gate_pr(number: int, repo: str = ".", out_path: str | None = None) -> di
     except TicketForgeError as exc:
         raise UsageError(f"gate: cannot fetch PR #{number} from {owner}/{name}: {exc}")
     ticket = _ticket_from_pr(pr, number)
+    base_sha = (pr.get("base") or {}).get("sha")
     ticket_path = repo_path / ".ticketforge-pr-ticket.json"
     write_json(ticket_path, ticket)
     try:
         review_path = repo_path / ".ticketforge-pr-review.json"
-        cmd_review(str(repo_path), str(ticket_path), str(review_path))
+        cmd_review(str(repo_path), str(ticket_path), str(review_path), base=base_sha)
         tests_pass, _ = _run_target_tests(repo_path)
         coverage, _ = measure_coverage(repo_path)
         result = cmd_gate(str(review_path), tests_pass, coverage, out_path)

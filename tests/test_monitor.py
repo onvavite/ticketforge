@@ -14,6 +14,7 @@ Contract:
 
 import json
 import os
+import subprocess
 import sys
 import unittest
 
@@ -158,17 +159,50 @@ class TestPrCommand(unittest.TestCase):
                          proc.stdout + proc.stderr)
 
     def test_pr_fake_remote_fails_at_api_without_writing(self):
-        # A git repo whose origin points at a NON-EXISTENT GitHub repo:
-        # remote parsing succeeds, the first `gh api` GET fails, and
-        # pr exits 1 — no branch or PR is ever created anywhere.
+        # Deterministic fake `gh`: records the requested endpoint and
+        # returns a controlled failure — no live GitHub CLI, no network.
+        # The `pr` command must reach the API (first call: GET the repo)
+        # and fail there, without creating a branch or a PR.
         repo = helpers.make_git_repo(
             os.path.join(self.tmp, "git-repo"), remote=(
                 "https://github.com/onvavite/does-not-exist-xyz.git"))
+        fake_bin = os.path.join(self.tmp, "fake-bin")
+        os.makedirs(fake_bin, exist_ok=True)
+        gh_log = os.path.join(self.tmp, "gh-calls.log")
+        fake_gh = os.path.join(fake_bin, "gh")
+        helpers.write(fake_gh, (
+            "#!/bin/sh\n"
+            'echo "$@" >> "$TF_GH_CALLS"\n'
+            'echo "fake gh: HTTP 404 (Not Found) — simulated API failure" >&2\n'
+            "exit 1\n"
+        ))
+        os.chmod(fake_gh, 0o755)
+        env = {
+            "PATH": fake_bin + os.pathsep + os.environ["PATH"],
+            "TF_GH_CALLS": gh_log,
+        }
         proc = helpers.run_cli([
             "pr", "--ticket", self.ticket_json,
-            "--branch", "tf-test-pr-probe", "--repo", repo])
+            "--branch", "tf-test-pr-probe", "--repo", repo], env=env)
         self.assertEqual(proc.returncode, helpers.FAILURE_EXIT,
                          proc.stdout + proc.stderr)
+        # The intended API request happened.
+        with open(gh_log, encoding="utf-8") as fh:
+            calls = fh.read()
+        self.assertIn("repos/onvavite/does-not-exist-xyz", calls,
+                      f"fake gh was not called with the repo endpoint: {calls!r}")
+        # Nothing was written to the repo: clean tree, no new branch.
+        status = subprocess.run(
+            ["git", "-C", repo, "status", "--porcelain"],
+            capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(status.stdout.strip(), "",
+                         f"repo tree changed by the failed pr: {status.stdout!r}")
+        branch = subprocess.run(
+            ["git", "-C", repo, "show-ref", "--verify",
+             "refs/heads/tf-test-pr-probe"],
+            capture_output=True, text=True, timeout=60, check=False)
+        self.assertNotEqual(branch.returncode, 0,
+                            "failed pr created the branch anyway")
 
 
 if __name__ == "__main__":
