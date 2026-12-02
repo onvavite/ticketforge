@@ -1,0 +1,64 @@
+%% TicketForge — Software Factory architecture
+%% Source of truth for docs/diagrams/architecture.svg (rendered with render.py via mermaid.ink).
+%% Every box maps to a real file in the repo — see docs/architecture.md.
+%% Contract (brief): python -m ticketforge <cmd> --out <path>; exit codes 0 ok, 2 usage, 1 failure, 3 gate refused.
+%% Artifacts: ticket.json, investigation.md, gate-verdict.json, monitor-report.json.
+flowchart TB
+    subgraph GH["GitHub"]
+        ISSUE["Issue / ticket"]
+        PR["Pull request"]
+        LABEL["Approval label"]
+    end
+
+    subgraph CLI["CLI — ticketforge/cli.py — python -m ticketforge <cmd> --out <path>"]
+        RUN["run --ticket N --out <run-dir/><br/>full pipeline"]
+        DRY["run --dry-run --out <run-dir/><br/>intake + investigate + plan"]
+        GATECMD["gate --out <run-dir/>/gate-verdict.json<br/>recompute gate"]
+        MONCMD["monitor --once --out <run-dir/>/monitor-report.json<br/>one synthetic pass"]
+    end
+
+    subgraph CORE["Core package — ticketforge/ (one module per stage, stdlib only)"]
+        INTAKE["intake.py<br/>parse ticket"]
+        INVESTIGATE["investigate.py<br/>Codebase Wisdom"]
+        PLAN["plan.py<br/>files + tests + risks"]
+        IMPLEMENT["implement.py<br/>minimal edits"]
+        TESTGEN["testgen.py<br/>tests + full suite"]
+        REVIEW["review.py<br/>local review + Qodo handoff"]
+        GATE["gate.py<br/>verdict from evidence"]
+        PRMOD["pr.py<br/>open / update PR"]
+        RESOLVE["resolve.py<br/>fix, re-test, re-review"]
+        MONITOR["monitor.py<br/>post-merge checks"]
+        INTAKE --> INVESTIGATE --> PLAN --> IMPLEMENT --> TESTGEN --> REVIEW --> GATE
+        GATE -- PASS --> PRMOD
+        GATE -- "FAIL (exit 3)" --> RESOLVE --> GATE
+        PRMOD --> MONITOR
+    end
+
+    subgraph EVIDENCE["Evidence — evidence/runs/<run-id>/ (gitignored, schemas committed)"]
+        EV["ticket.json · investigation.md · plan.md · diffstat.txt<br/>tests.xml · review.json · gate-verdict.json · monitor-report.json · run.json"]
+    end
+
+    subgraph CI["CI — .github/workflows/"]
+        TESTS["tests.yml<br/>ruff + pytest · py 3.11 / 3.12"]
+        GATEYML["gate.yml<br/>recompute gate on PR"]
+        MONYML["monitor.yml<br/>hourly synthetic checks"]
+    end
+
+    subgraph QODO["Qodo — qodo/"]
+        QCFG["Review rules + severity mapping<br/>valid High / Medium block · Low report-only · coverage >= 0.80"]
+    end
+
+    ISSUE --> RUN
+    RUN --> INTAKE
+    DRY --> PLAN
+    GATECMD --> GATE
+    MONCMD --> MONITOR
+    CORE -. writes .-> EV
+    GATE -. reads .-> EV
+    REVIEW -. handoff .-> QCFG
+    PRMOD --> PR
+    LABEL --> PR
+    PR -. squash-merge .-> MONITOR
+    TESTS -. checks .-> CORE
+    GATEYML -. recomputes .-> GATE
+    MONYML -. triggers .-> MONITOR
