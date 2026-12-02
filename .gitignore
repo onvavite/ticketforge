@@ -1,6 +1,0 @@
-__pycache__
-.ticketforge*
-*.pyc
-.coverage
-htmlcov
-.venv
