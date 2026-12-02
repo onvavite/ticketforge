@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TicketForge run manifest",
+  "type": "object",
+  "required": ["run_id", "ticket", "branch", "stages"],
+  "properties": {
+    "run_id": {"type": "string"},
+    "ticket": {"type": "integer"},
+    "branch": {"type": "string"},
+    "stages": {"type": "object"},
+    "gate": {"type": "string", "enum": ["PASS", "FAIL", "BLOCKED"]},
+    "pr": {"type": ["integer", "null"]}
+  }
+}

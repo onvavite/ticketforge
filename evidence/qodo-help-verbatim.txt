@@ -1,0 +1,45 @@
+$ /home/hatch/.qodo/bin/qodo --help
+Usage: qodo [options] [command]
+
+Qodo's local runtime, workflows, and managed tools for coding agents.
+
+Options:
+  -V, --version                   output the version number
+  --no-onboarding                 skip first-run onboarding (no creds → just
+                                  run/print help)
+  --json                          machine-readable output
+  -h, --help                      display help for command
+
+Commands:
+  help                            Agent task router and instruction index
+  uninstall [options]             Remove the Qodo CLI, global Qodo skills,
+                                  credentials, and configuration
+  login [options]                 Authenticate with Qodo and store credentials
+                                  in ~/.qodo
+  setup [options]                 First-run setup — log in, then activate Qodo
+                                  for your coding agents
+  agents                          Set up Qodo for local coding agents and
+                                  inspect lifecycle state
+  logout                          Clear stored credentials from ~/.qodo
+  whoami|status                   Show the current login (validated against your
+                                  QAR)
+  read                            Stable permission-safe gateway for read-only
+                                  Qodo operations
+  tools [options]                 Discover exact managed-tool contracts
+  update [options]                Update qodo to the latest published version
+                                  (manual; auto-update runs in the background)
+  review [options] [pathspec...]  Review local unpushed changes (optionally
+                                  limited to given paths)
+  plan-review [options]           Review an implementation plan before coding
+  skills                          List, install, update and remove Qodo skills
+
+Agent discovery:
+  qodo help --json                         Runtime router + workflow index + safety contract
+  qodo help workflows --json               Installed-skill triggers and package ownership
+  qodo tools help --json                   Exact cached tools classified as READ or WRITE
+  qodo tools help <group> <tool> --json    Exact schema and approval requirement
+  qodo read tools --json                   Only commands safe for a persistent read allow-rule
+
+Workflow instructions are embedded in the installed skill; the CLI never supplies task-time playbooks.
+
+No managed-tool commands yet — run `qodo login` or `qodo tools --refresh` to populate them.
