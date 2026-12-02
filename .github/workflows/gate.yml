@@ -1,12 +1,56 @@
-name: quality-gate
-on: [pull_request]
+name: gate
+
+# Quality gate on every PR: run the factory's own review + gate on the
+# repo's demo app, with tests_pass / coverage MEASURED (not asserted):
+# demo tests are run, coverage comes from the factory monitor report.
+# The PR fails if the gate refuses (exit 3).
+on:
+  pull_request:
+    branches: [main]
+
 jobs:
   gate:
+    name: factory quality gate
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
-      # Recompute the gate from PR evidence; fails the check on FAIL.
-      - run: python -m ticketforge gate --pr ${{ github.event.pull_request.number }}
+          python-version: "3.12"
+      - name: Run factory review on the demo app
+        run: |
+          python -m ticketforge intake examples/demo-ticket-add-function.md --out /tmp/gate-work
+          python -m ticketforge review \
+            --target examples/demo-app \
+            --ticket /tmp/gate-work/ticket.json \
+            --out /tmp/gate-work/review.json
+          cat /tmp/gate-work/review.json
+      - name: Measure tests + coverage (factory monitor)
+        run: |
+          mkdir -p /tmp/gate-work
+          if python -m unittest discover -s examples/demo-app/tests -t examples/demo-app > /tmp/gate-work/tests.log 2>&1; then
+            echo "TESTS_PASS=true" >> "$GITHUB_ENV"
+          else
+            echo "TESTS_PASS=false" >> "$GITHUB_ENV"
+          fi
+          tail -5 /tmp/gate-work/tests.log
+          python -m ticketforge monitor --target examples/demo-app --out /tmp/gate-work/monitor-report.json || true
+          python -c "import json; d=json.load(open('/tmp/gate-work/monitor-report.json')); print('COVERAGE={:.4f}'.format(d['coverage']))" >> "$GITHUB_ENV"
+          cat /tmp/gate-work/monitor-report.json
+      - name: Run factory gate (fails the PR on refusal, exit 3)
+        run: |
+          python -m ticketforge gate \
+            --review /tmp/gate-work/review.json \
+            --tests-pass "$TESTS_PASS" \
+            --coverage "$COVERAGE" \
+            --out /tmp/gate-work/gate-verdict.json
+          cat /tmp/gate-work/gate-verdict.json
+      - name: Upload gate evidence
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gate-evidence
+          path: |
+            /tmp/gate-work/gate-verdict.json
+            /tmp/gate-work/review.json
