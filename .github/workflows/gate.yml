@@ -1,0 +1,49 @@
+name: gate
+
+on:
+  pull_request:
+    branches: ["**"]
+
+jobs:
+  quality-gate:
+    name: Full pipeline on the example ticket
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run the test suite
+        run: python -m unittest discover -s tests
+
+      - name: Run the whole pipeline (intake -> monitor)
+        id: pipeline
+        run: |
+          set +e
+          python -m ticketforge run --ticket examples/tickets/001-bug-login.json --repo demo_app --workdir /tmp/tf-gate
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          if [ "$code" -eq 3 ] || [ "$code" -eq 1 ]; then
+            echo "::error::TicketForge returned exit code $code (3 = gate refused, 1 = error)"
+            exit 1
+          fi
+          if [ "$code" -ne 0 ]; then
+            echo "::error::TicketForge returned an unexpected exit code $code"
+            exit 1
+          fi
+          echo "TicketForge returned exit code 0"
+
+      - name: Show the pipeline report
+        if: always()
+        run: |
+          {
+            echo "### Quality gate outcome (exit code ${{ steps.pipeline.outputs.exit_code }})"
+            echo
+            echo '```'
+            cat /tmp/tf-gate/pipeline_report.md 2>/dev/null || echo "no pipeline report produced"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
