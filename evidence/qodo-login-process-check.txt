@@ -1,0 +1,9 @@
+date (UTC): 2026-12-02T17:10:29Z
+date (PST): 2026-12-02T09:10:29-0800
+
+$ ps aux | grep -i qodo (hors mes propres shells)
+(aucun processus qodo login vivant au moment du check)
+
+$ ls -l ~/.qodo/auth.key
+-rw------- 1 root nogroup 1 Dec  2 17:07 /home/hatch/.qodo/auth.key
+taille auth.key: 1 octet(s) — fichier quasi vide, aucune credential stockée

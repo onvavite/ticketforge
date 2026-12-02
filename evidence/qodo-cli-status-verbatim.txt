@@ -1,0 +1,12 @@
+$ /home/hatch/.qodo/bin/qodo --version
+2.9.1
+
+$ /home/hatch/.qodo/bin/qodo status
+│
+■  not_logged_in: Not logged in. Run `qodo login`.
+  trace 4e8916f41eb5e8409fe24f9f5ada0bb7
+
+$ /home/hatch/.qodo/bin/qodo whoami
+│
+■  not_logged_in: Not logged in. Run `qodo login`.
+  trace 8366664e9714d998b2a2a74d01833c48

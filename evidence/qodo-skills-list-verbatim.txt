@@ -1,0 +1,15 @@
+$ /home/hatch/.qodo/bin/qodo skills list
+│
+◇  Qodo skills ──────────────────────────────────────────╮
+│                                                        │
+│  □ qodo-setup (recommended) — Not installed            │
+│  □ qodo-codebase-wisdom (recommended) — Not installed  │
+│  □ qodo-review (recommended) — Not installed           │
+│  □ qodo-review-resolver (recommended) — Not installed  │
+│  □ qodo-get-rules (optional) — Not installed           │
+│  □ qodo-manage-standards (optional) — Not installed    │
+│                                                        │
+├────────────────────────────────────────────────────────╯
+│
+●  For commands and more information, run qodo skills --help.
+  trace 17a4b0105dc6e76e42bce0119f39cd00
