@@ -1,0 +1,2 @@
+$ /home/hatch/.qodo/bin/qodo tools help --json
+{"error":{"code":"no_catalog","message":"No tool catalog cached. Run `qodo login` or `qodo tools --refresh`."}}
