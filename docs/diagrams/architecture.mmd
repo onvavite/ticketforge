@@ -1,0 +1,89 @@
+%% TicketForge (track B) -- the factory architecture.
+%% Source of truth for docs/diagrams/architecture.svg and architecture.jpg.
+%% Rendered with `python3 render.py .` (public mermaid.ink renderer, no key, no cost).
+%% Every box maps to a real file in this repository: the module names come from
+%% ticketforge/, the artifact names from the writers of each stage module, and
+%% the workflow names from .github/workflows/.
+%% CLI form: python -m ticketforge <command> [--workdir DIR] [--json]
+%% Exit codes: 0 ok, 1 error, 2 usage, 3 gate refused.
+%% Gate rule: PASS only with no_error_findings, no failing or erroring test and score >= 80.
+flowchart TB
+    subgraph GH["GitHub"]
+        ISSUE["Ticket<br/>JSON file or Markdown text"]
+        PR["Pull request description<br/>pr.md -- no PR is created,<br/>no network call"]
+    end
+
+    subgraph CLI["CLI -- ticketforge/cli.py -- python -m ticketforge &lt;command&gt; --workdir DIR [--json]"]
+        RUN["run --ticket SOURCE --repo DIR<br/>the whole arc, intake to monitor"]
+        STAGE["one stage at a time<br/>intake · investigate · plan · implement · testgen<br/>review · gate · pr · resolve · monitor"]
+        GATECMD["gate --json<br/>recompute the verdict"]
+        MONCMD["monitor<br/>synthetic checks"]
+    end
+
+    subgraph CORE["Core package -- ticketforge/ (stdlib only, no third-party dependency)"]
+        direction TB
+        INTAKE["intake.py<br/>parse and validate"]
+        INVESTIGATE["investigate.py<br/>Codebase Wisdom index"]
+        PLAN["plan.py<br/>steps + acceptance criteria"]
+        IMPLEMENT["implement.py<br/>snapshot + declarative patches"]
+        TESTGEN["testgen.py<br/>unittest generation"]
+        REVIEW["review.py<br/>local rules + Qodo handoff"]
+        GATE["gate.py<br/>verdict computed from evidence"]
+        PRMOD["pr.py<br/>PR description"]
+        RESOLVE["resolve.py<br/>fix, re-test, re-review, re-gate"]
+        MONITOR["monitor.py<br/>synthetic delivery checks"]
+        RUNMOD["run.py<br/>the orchestrator"]
+        INTAKE --> INVESTIGATE
+        INVESTIGATE --> PLAN
+        PLAN --> IMPLEMENT
+        IMPLEMENT --> TESTGEN
+        TESTGEN --> REVIEW
+        REVIEW --> GATE
+        GATE -- "PASS" --> PRMOD
+        GATE -- "FAIL -- exit 3 after the loop" --> RESOLVE
+        RESOLVE -- "repaired" --> GATE
+        PRMOD --> MONITOR
+    end
+
+    subgraph EVIDENCE["Evidence -- the working directory (--workdir, default .ticketforge)"]
+        EV["ticket.json · investigation.json / .md · plan.json / .md<br/>changes.json · tests/test_*.py · test_results.json<br/>review.json / .md · qodo_handoff.md · gate.json / .md<br/>pr.md · resolve.json · monitor.json / .md<br/>pipeline_report.json / .md · journal.jsonl"]
+    end
+
+    subgraph CI["CI -- .github/workflows/"]
+        TESTS["tests.yml<br/>push and pull request<br/>Python 3.10 / 3.11 / 3.12"]
+        GATEYML["gate.yml<br/>pull request: suite then a full<br/>pipeline run on the example ticket"]
+        MONYML["monitor.yml<br/>daily 09:00 UTC + workflow_dispatch"]
+    end
+
+    subgraph QODO["Qodo handoff -- review.py writes qodo_handoff.md"]
+        QCFG["An external reviewer starts from this file.<br/>No Qodo review has run on this repo yet:<br/>the handoff is produced, never faked."]
+    end
+
+    ISSUE --> RUN
+    RUN --> RUNMOD
+    STAGE --> INTAKE
+    STAGE --> INVESTIGATE
+    STAGE --> PLAN
+    STAGE --> IMPLEMENT
+    STAGE --> TESTGEN
+    STAGE --> REVIEW
+    STAGE --> GATE
+    STAGE --> PRMOD
+    STAGE --> RESOLVE
+    STAGE --> MONITOR
+    GATECMD --> GATE
+    MONCMD --> MONITOR
+    RUNMOD -. runs .-> INTAKE
+    CORE -. writes .-> EV
+    GATE -. reads .-> EV
+    MONITOR -. reads .-> EV
+    REVIEW -. writes .-> QCFG
+    PRMOD --> PR
+    TESTS -. checks .-> CORE
+    GATEYML -. recomputes .-> GATE
+    MONYML -. triggers .-> MONITOR
+
+    style GATE fill:#f8d7da,stroke:#a00
+    style RESOLVE fill:#fff3cd,stroke:#b58900
+    style MONITOR fill:#d4edda,stroke:#0a0
+    style QCFG fill:#e2e8f0,stroke:#475569

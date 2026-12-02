@@ -1,0 +1,65 @@
+name: monitor
+
+on:
+  schedule:
+    # every day at 09:00 UTC
+    - cron: "0 9 * * *"
+  workflow_dispatch:
+    inputs:
+      workdir:
+        description: "Working directory to monitor (default .ticketforge)"
+        required: false
+        default: ".ticketforge"
+
+jobs:
+  synthetic-monitoring:
+    name: Synthetic checks of the delivery
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Restore the last working directory when one was cached
+        id: artifacts
+        continue-on-error: true
+        uses: actions/cache@v4
+        with:
+          path: .ticketforge
+          key: ticketforge-workdir-${{ github.sha }}
+          restore-keys: ticketforge-workdir-
+
+      - name: Produce a working directory when none was restored
+        run: |
+          if [ ! -f .ticketforge/pipeline_report.json ]; then
+            python -m ticketforge run --ticket examples/tickets/001-bug-login.json --repo demo_app --workdir .ticketforge
+          fi
+
+      - name: Run the synthetic monitoring
+        id: monitor
+        run: |
+          set +e
+          workdir="${{ github.event.inputs.workdir || '.ticketforge' }}"
+          python -m ticketforge monitor --workdir "$workdir"
+          code=$?
+          echo "exit_code=$code" >> "$GITHUB_OUTPUT"
+          if [ "$code" -ne 0 ]; then
+            echo "::error::the synthetic monitoring found a broken delivery (exit code $code)"
+          fi
+          exit 0
+
+      - name: Publish the monitoring report
+        if: always()
+        run: |
+          workdir="${{ github.event.inputs.workdir || '.ticketforge' }}"
+          {
+            echo "### Synthetic monitoring (exit code ${{ steps.monitor.outputs.exit_code }})"
+            echo
+            echo '```'
+            cat "$workdir/monitor.md" 2>/dev/null || echo "no monitor report produced"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

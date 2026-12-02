@@ -1,0 +1,10 @@
+{
+  "id": "002",
+  "title": "Feature: export the tasks as JSON",
+  "body": "There is no way to get the current task list out of the application: tasks live in memory and disappear when the process ends. Add a JSON export helper so that the tasks can be archived, diffed or handed to another tool. The helper returns the JSON document, and optionally writes it to a file. The expected public API is export_to_json(path=None) plus a small helper reporting how many tasks an export contains, and the command line interface must expose it as an export command whose usage is documented in the demo README.",
+  "labels": ["feature"],
+  "priority": "medium",
+  "status": "new",
+  "source": "examples/tickets/002-feature-export.json",
+  "created_at": "2026-12-02T00:00:00Z"
+}

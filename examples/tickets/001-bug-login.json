@@ -1,0 +1,10 @@
+{
+  "id": "001",
+  "title": "Bug: complete() ignores string task ids",
+  "body": "Calling complete(\"1\") does not mark task 1 as done and returns false. Task ids are stored as integers, but callers read them from a command line argument, an environment variable or a query string, so the id reaches complete() as a string. The strict == comparison then never matches and the task is silently left untouched, which is the worst possible failure mode: no error, no warning, just a task that stays open. get() has the same defect. Expected behaviour: an id is accepted whether it is given as an integer or as a string.",
+  "labels": ["bug"],
+  "priority": "high",
+  "status": "new",
+  "source": "examples/tickets/001-bug-login.json",
+  "created_at": "2026-12-02T00:00:00Z"
+}
