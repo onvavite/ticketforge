@@ -23,7 +23,7 @@ flowchart TD
     R --> V6{"✓ Verify:\nfindings have severity\n+ file:line + fix?"}
     V6 -- "no" --> R
     V6 -- "yes" --> G["7. Quality gate\ncompute verdict"]
-    G --> V7{"✓ Gate:\nHigh/Medium open\nor tests failing?"}
+    G --> V7{"✓ Gate:\nvalid High/Medium open,\ntests failing,\nor coverage < 0.80?"}
     V7 -- "yes → FAIL" --> RES["9. Resolve loop\nfix → re-test → re-review"]
     RES --> G
     V7 -- "no → PASS" --> PR["8. PR\nticket + plan +\nevidence + gate"]
@@ -58,7 +58,10 @@ flowchart TD
 
 | Condition | Verdict |
 | --- | --- |
-| Any High or Medium finding open | FAIL — resolver loop |
+| Any valid High or Medium finding open | FAIL — resolver loop |
 | Tests failing | FAIL — fix, never delete tests |
+| Coverage below 0.80 | FAIL — add tests |
 | Only Low findings open | PASS — Lows reported in PR body |
-| No open findings, tests green | PASS |
+| No open findings, tests green, coverage ≥ 0.80 | PASS |
+
+A refused gate exits 3. The verdict is written to `gate-verdict.json`.
