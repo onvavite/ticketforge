@@ -4,19 +4,19 @@ The TicketForge pipeline turns one GitHub issue into one merged PR. Each stage p
 
 ## Stages
 
-### 1. Intake — `ticketforge run --ticket N` / `intake.py`
+### 1. Intake — `python -m ticketforge run --ticket N --out <run-dir>` / `intake.py`
 
 - Fetch the issue (title, body, labels, comments).
 - Extract: requirements, acceptance criteria, constraints, out-of-scope.
 - **Verify**: every acceptance criterion is testable. If not, return `NEEDS-CLARIFICATION`, comment on the issue, and stop. No code is written for an underspecified ticket.
-- Artifact: `evidence/runs/<run-id>/intake.json`.
+- Artifact: `evidence/runs/<run-id>/ticket.json`.
 
 ### 2. Investigate — `investigate.py` (Codebase Wisdom)
 
 - Map the relevant code: files, entry points, callers/callees, existing tests, conventions (style, error handling, naming).
 - Record what was read and why; note unknowns explicitly.
 - **Verify**: every file the plan will touch is named here, with a one-line reason.
-- Artifact: `investigation.json` (investigation notes + file map).
+- Artifact: `investigation.md` (investigation notes + file map).
 
 ### 3. Plan — `plan.py`
 
@@ -46,11 +46,13 @@ The TicketForge pipeline turns one GitHub issue into one merged PR. Each stage p
 ### 7. Quality gate — `gate.py`
 
 - Compute the verdict from `review.json` + `tests.xml`:
-  - Any High or Medium finding open → **FAIL**.
+  - Any valid High or Medium finding open → **FAIL**.
   - Tests failing → **FAIL**.
+  - Coverage below 0.80 → **FAIL**.
   - Only Low findings open → **PASS (with reported Lows)**.
+- A refused gate exits **3**.
 - **Verify**: the verdict is recomputed from evidence, never hand-written; `gate.yml` recomputes it independently in CI.
-- Artifact: `gate.json`.
+- Artifact: `gate-verdict.json`.
 
 ### 8. PR — `pr.py`
 
@@ -60,7 +62,7 @@ The TicketForge pipeline turns one GitHub issue into one merged PR. Each stage p
 
 ### 9. Resolve — `resolve.py` (Review Resolver loop)
 
-- For each open High/Medium finding: fix → re-test → re-review → re-gate.
+- For each open valid High/Medium finding: fix → re-test → re-review → re-gate.
 - Repeat until gate PASS or the run is declared `BLOCKED` (with reasons recorded).
 - **Verify**: no finding is closed without a fix commit or a written, recorded reason.
 
@@ -74,7 +76,7 @@ The TicketForge pipeline turns one GitHub issue into one merged PR. Each stage p
 
 - Synthetic checks on `main` (hourly via `monitor.yml`): CLI smoke tests + demo-app health.
 - On failure: open an issue with the failing check and the last green run.
-- Artifact: monitor report per run.
+- Artifact: monitor report per run: `monitor-report.json`.
 
 ## Failure handling
 
@@ -92,15 +94,15 @@ The TicketForge pipeline turns one GitHub issue into one merged PR. Each stage p
 | Code | Meaning |
 | --- | --- |
 | 0 | OK |
-| 1 | Usage error |
-| 2 | Pipeline failure |
-| 3 | Gate failure |
+| 1 | Pipeline failure |
+| 2 | Usage error |
+| 3 | Gate refused |
 
 ## Running it
 
 ```bash
-ticketforge run --ticket 42            # full pipeline
-ticketforge run --ticket 42 --dry-run  # intake + investigate + plan only
-ticketforge gate --run <run-id>        # recompute gate from evidence
-ticketforge monitor --once             # one synthetic check pass
+python -m ticketforge run --ticket 42 --out evidence/runs/<run-id>/      # full pipeline
+python -m ticketforge run --ticket 42 --dry-run --out evidence/runs/<run-id>/  # intake + investigate + plan only
+python -m ticketforge gate --out evidence/runs/<run-id>/gate-verdict.json       # recompute gate from evidence
+python -m ticketforge monitor --once --out evidence/runs/<run-id>/monitor-report.json  # one synthetic check pass
 ```
