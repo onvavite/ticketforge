@@ -18,6 +18,7 @@ Also covered: `gate --run <run-id>` recomputes the verdict from
 import json
 import os
 import shutil
+import subprocess
 import sys
 import unittest
 
@@ -203,6 +204,106 @@ class TestGateRunMode(unittest.TestCase):
             env={"PYTHONPATH": helpers.REPO_ROOT, "GITHUB_REPOSITORY": ""})
         self.assertEqual(proc.returncode, helpers.USAGE_EXIT,
                          proc.stdout + proc.stderr)
+
+
+class TestGatePrModePr4(unittest.TestCase):
+    """Qodo PR#3 finding 3: `gate --pr` must refuse when the local HEAD is
+    not the PR head, instead of reviewing an unrelated checkout.
+
+    `gh` is stubbed with a shell shim on PATH, so no network call is made
+    and the payload of the fetched PR is exactly what the test chooses.
+    """
+
+    def setUp(self):
+        self.tmp = helpers.tmpdir(self)
+        self.repo = helpers.make_git_repo(
+            os.path.join(self.tmp, "git-repo"),
+            remote="https://github.com/onvavite/fake.git")
+        # A second commit so the repo has both a verifiable HEAD and a
+        # base commit that really exists.
+        self._git("commit", "--allow-empty", "-q", "-m", "second commit")
+        self.head = self._git("rev-parse", "HEAD")
+        self.parent = self._git("rev-parse", "HEAD~1")
+        self.out = os.path.join(self.tmp, "gv-pr.json")
+
+    def _git(self, *args):
+        proc = subprocess.run(["git", "-C", self.repo, *args],
+                              capture_output=True, text=True, timeout=60,
+                              check=True)
+        return proc.stdout.strip()
+
+    def _env(self, bindir):
+        return {
+            "PYTHONPATH": helpers.REPO_ROOT,
+            "GITHUB_REPOSITORY": "onvavite/fake",
+            "PATH": bindir + os.pathsep + os.environ["PATH"],
+        }
+
+    def _fake_gh(self, pr):
+        bindir = os.path.join(self.tmp, "bin")
+        os.makedirs(bindir, exist_ok=True)
+        shim = os.path.join(bindir, "gh")
+        with open(shim, "w", encoding="utf-8") as fh:
+            fh.write("#!/bin/sh\ncat <<'JSON'\n" + json.dumps(pr) + "\nJSON\n")
+        os.chmod(shim, 0o755)
+        return bindir
+
+    def _run(self, pr):
+        proc = helpers.run_cli(
+            ["gate", "--pr", "1", "--repo", self.repo, "--out", self.out],
+            env=self._env(self._fake_gh(pr)))
+        return proc
+
+    @staticmethod
+    def _pr(head, base):
+        return {
+            "number": 1,
+            "title": "TF-1: change the calculator",
+            "body": "- [ ] the change is covered",
+            "html_url": "https://github.com/onvavite/fake/pull/1",
+            "base": {"sha": base},
+            "head": {"sha": head},
+        }
+
+    def _head_mismatch(self, proc, head):
+        self.assertEqual(proc.returncode, helpers.USAGE_EXIT,
+                         proc.stdout + proc.stderr)
+        self.assertIn(head, proc.stderr,
+                      "the refusal must name the PR head it expected: "
+                      + proc.stdout + proc.stderr)
+        self.assertIn("HEAD", proc.stderr, proc.stdout + proc.stderr)
+
+    def test_gate_pr_refuses_when_local_head_differs_pr4_finding_3(self):
+        # The checkout is the base branch: HEAD is not the PR head, so no
+        # review may run, no test may run, and no artifact may be written.
+        foreign_head = "f" * 40
+        proc = self._run(self._pr(foreign_head, self.parent))
+        self._head_mismatch(proc, foreign_head)
+        self.assertFalse(os.path.isfile(self.out), "gate wrote a verdict anyway")
+        for leftover in (".ticketforge-pr-ticket.json",
+                         ".ticketforge-pr-review.json"):
+            self.assertFalse(
+                os.path.isfile(os.path.join(self.repo, leftover)),
+                f"gate left {leftover} in the reviewed repo")
+
+    def test_gate_pr_proceeds_when_head_matches_pr4_finding_3(self):
+        # The checkout IS the PR head: the gate runs for real and writes a
+        # verdict (pass or refuse — never the HEAD usage error).
+        proc = self._run(self._pr(self.head, self.parent))
+        self.assertNotEqual(proc.returncode, helpers.USAGE_EXIT,
+                            proc.stdout + proc.stderr)
+        self.assertTrue(os.path.isfile(self.out), proc.stdout + proc.stderr)
+        verdict = helpers.read_json(self.out)
+        self.assertIn("pass", verdict)
+        self.assertEqual(verdict.get("pr"), 1)
+
+    def test_gate_pr_refuses_when_head_unknown_pr4_finding_3(self):
+        # A PR payload without a head sha cannot be verified: refuse rather
+        # than review whatever happens to be checked out.
+        proc = self._run(self._pr("", self.parent))
+        self.assertEqual(proc.returncode, helpers.USAGE_EXIT,
+                         proc.stdout + proc.stderr)
+        self.assertFalse(os.path.isfile(self.out), "gate wrote a verdict anyway")
 
 
 class TestGateErrors(unittest.TestCase):

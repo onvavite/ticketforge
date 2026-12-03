@@ -14,3 +14,11 @@ ticketforge = "ticketforge.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["ticketforge"]
+
+[tool.coverage.run]
+# The gate's coverage floor must measure the shipped package only: an
+# unrestricted run also counts the executed test files, and the
+# aggregate can pass 0.80 while a module under ticketforge/ is never
+# imported at all (Qodo PR#3 finding 1).
+source = ["ticketforge"]
+parallel = true

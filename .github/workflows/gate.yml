@@ -35,15 +35,12 @@ jobs:
             --ticket /tmp/gate-work/ticket.json \
             --out /tmp/gate-work/demo-review.json
           cat /tmp/gate-work/demo-review.json
-      - name: Review the PR checkout (changed files/lines vs base)
-        run: |
-          python -m ticketforge review \
-            --target . \
-            --ticket /tmp/gate-work/ticket.json \
-            --diff-base "${{ github.event.pull_request.base.sha }}" \
-            --out /tmp/gate-work/review.json
-          cat /tmp/gate-work/review.json
       - name: Measure tests + coverage of the checkout
+        # Runs first on purpose: the review below consumes this coverage.json
+        # (missing_lines per file) instead of replaying the whole suite under
+        # stdlib trace. The measurement is package-only — `pyproject.toml`
+        # scopes `[tool.coverage.run] source` to `ticketforge`, so executed
+        # test files cannot inflate the number the floor is compared to.
         run: |
           mkdir -p /tmp/gate-work
           if TICKETFORGE_COVERAGE=1 python -m coverage run --parallel-mode -m pytest tests/ -q > /tmp/gate-work/tests.log 2>&1; then
@@ -56,6 +53,15 @@ jobs:
           python -m coverage json -o /tmp/gate-work/coverage.json
           python -c "import json; print('COVERAGE={:.4f}'.format(json.load(open('/tmp/gate-work/coverage.json'))['totals']['percent_covered'] / 100))" >> "$GITHUB_ENV"
           python -m coverage report -m
+      - name: Review the PR checkout (changed files/lines vs base)
+        run: |
+          python -m ticketforge review \
+            --target . \
+            --ticket /tmp/gate-work/ticket.json \
+            --diff-base "${{ github.event.pull_request.base.sha }}" \
+            --coverage-json /tmp/gate-work/coverage.json \
+            --out /tmp/gate-work/review.json
+          cat /tmp/gate-work/review.json
       - name: Run factory gate (fails the PR on refusal, exit 3)
         run: |
           python -m ticketforge gate \
