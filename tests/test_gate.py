@@ -305,6 +305,25 @@ class TestGatePrModePr4(unittest.TestCase):
                          proc.stdout + proc.stderr)
         self.assertFalse(os.path.isfile(self.out), "gate wrote a verdict anyway")
 
+    def test_gate_pr_refuses_when_head_cannot_be_read_pr4_followup(self):
+        # Qodo PR#3 follow-up: gate flagged lines 102 and 133 as uncovered.
+        # The `gh` shim answers with a real head sha, but the checkout is a
+        # plain directory holding no repository, so its HEAD cannot be read:
+        # the gate refuses and writes nothing, exactly as it does when the
+        # head sha is missing.
+        plain = os.path.join(self.tmp, "not-a-repo")
+        os.makedirs(plain)
+        proc = helpers.run_cli(
+            ["gate", "--pr", "1", "--repo", plain, "--out", self.out],
+            env=self._env(self._fake_gh(self._pr("a" * 40, self.parent))))
+        self.assertEqual(proc.returncode, helpers.USAGE_EXIT,
+                         proc.stdout + proc.stderr)
+        self.assertIn("cannot read the HEAD", proc.stderr,
+                      proc.stdout + proc.stderr)
+        self.assertFalse(os.path.isfile(self.out), "gate wrote a verdict anyway")
+        self.assertEqual(os.listdir(plain), [],
+                         "gate wrote an artifact into the repo")
+
 
 class TestGateErrors(unittest.TestCase):
     def setUp(self):

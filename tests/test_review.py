@@ -12,6 +12,7 @@ Real rules under test (``ticketforge/review.py``): hardcoded secret
 issues (long line, tab, unused import, missing trailing newline) -> Low valid.
 """
 
+import ast
 import json
 import os
 import subprocess
@@ -632,6 +633,10 @@ class TestReviewCoverageJsonPr4(unittest.TestCase):
         self.assertEqual(notes[0]["severity"], "Low")
         self.assertFalse(notes[0]["valid"])
         self.assertIn("timed out", notes[0]["message"])
+        # Qodo PR#4 finding 8: the note already carries its own suffix, the
+        # caller must not append it a second time.
+        self.assertEqual(notes[0]["message"].count("not verified"), 1,
+                         notes[0]["message"])
         self.assertNotIn("not covered", json.dumps(report["findings"]))
 
     def test_review_reads_coverage_json_pr4_finding_7(self):
@@ -862,6 +867,169 @@ class TestReviewDocstringMarkersPr4(unittest.TestCase):
         self.assertEqual(markers, [], f"string literal flagged: {markers!r}")
 
 
+class TestReviewGateRefusalPr4Followup(unittest.TestCase):
+    """Qodo PR#3 follow-up: the CI gate refused PR #4 because 15 lines this
+    very PR changed were never executed by the test-suite.
+
+    Each test below runs one of those lines for real, so the gate's own
+    "modified line not covered" rule stops firing on them. Production code
+    is untouched: these are tests only, and the fixtures stay string
+    literals so the reviewer never sees a secret-looking assignment in a
+    test file.
+    """
+
+    def setUp(self):
+        self.tmp = helpers.tmpdir(self)
+        self.ticket = {"id": "TF-TEST-001", "title": "Add a helper",
+                       "source": "ticket.json", "acceptance_criteria": ["x"]}
+
+    @staticmethod
+    def _secrets(report):
+        return [f for f in report["findings"] if "secret" in f["message"]]
+
+    def _review_target(self, name, calc):
+        """Review a non-git flat target built from the given calc source."""
+        target = helpers.make_target(os.path.join(self.tmp, name), {
+            "calc.py": calc, "tests/__init__.py": ""})
+        return review_module.review_target(Path(target), self.ticket)
+
+    # Qodo PR#3 follow-up: gate flagged line 88 as uncovered — the branch
+    # taken when neither the HEAD diff nor the status listing can be read.
+    def test_changed_paths_empty_when_no_diff_and_no_status_pr4_followup(self):
+        def both_fail(argv, **kwargs):
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="no git")
+
+        with unittest.mock.patch.object(review_module, "run_cmd", both_fail):
+            paths, from_status = review_module._changed_paths(Path(self.tmp))
+        self.assertEqual(paths, [])
+        self.assertTrue(from_status)
+
+    # Qodo PR#3 follow-up: gate flagged lines 89-90 as uncovered — the
+    # porcelain parsing used when there is no HEAD to diff against. A
+    # repository that has never been committed is exactly that case, and it
+    # is driven through real git so the format is the real one.
+    def test_changed_paths_parses_porcelain_without_a_head_pr4_followup(self):
+        repo = os.path.join(self.tmp, "fresh")
+        os.makedirs(repo)
+        _git(repo, "init", "-q")
+        with open(os.path.join(repo, "calc.py"), "w", encoding="utf-8") as fh:
+            fh.write("def add(a, b):\n    return a + b\n")
+        paths, from_status = review_module._changed_paths(Path(repo))
+        self.assertEqual(paths, ["calc.py"])
+        self.assertTrue(from_status)
+
+    # Qodo PR#3 follow-up: gate flagged lines 132-133 as uncovered — the
+    # guard for a changed config path that cannot be read any more.
+    def test_config_findings_skip_unreadable_path_pr4_followup(self):
+        gone = Path(self.tmp) / "gone" / "pipeline.yml"
+        self.assertEqual(
+            review_module._config_findings(Path(self.tmp), [gone], None), [])
+
+    # Qodo PR#3 follow-up: gate flagged line 239 as uncovered — the guard
+    # for a coverage report whose files block is not an object at all.
+    def test_missing_lines_ignores_a_files_block_that_is_not_an_object_pr4_followup(self):
+        report = helpers.write(os.path.join(self.tmp, "cov.json"), '{"files": []}')
+        self.assertEqual(
+            review_module._missing_lines_from_coverage_json(Path(report)), ({}, None))
+
+    # Qodo PR#3 follow-up: gate flagged line 244 as uncovered — the guard
+    # that skips a file entry carrying no missing lines at all, while a
+    # sibling entry with some is still indexed.
+    # Qodo PR#4 finding 7: an empty `missing_lines` list is DATA (the file is
+    # fully covered), not an absent one — it is now indexed with an empty
+    # set, so a fully covered file is never reported as unmeasured.
+    def test_missing_lines_indexes_fully_covered_files_pr5_finding_7(self):
+        report = helpers.write(
+            os.path.join(self.tmp, "cov.json"),
+            '{"files": {"a.py": {"missing_lines": []}, '
+            '"b.py": {"missing_lines": [7]}, "c.py": {}}}')
+        self.assertEqual(
+            review_module._missing_lines_from_coverage_json(Path(report)),
+            ({"a.py": set(), "b.py": {7}}, None))
+
+    # Qodo PR#3 follow-up: gate flagged line 267 as uncovered — the suffix
+    # match that resolves a file recorded under a path relative to another
+    # directory than the review target.
+    def test_lookup_missing_lines_matches_a_path_suffix_pr4_followup(self):
+        self.assertEqual(
+            review_module._lookup_missing_lines({"some/dir/calc.py": {13}}, "calc.py"),
+            {13})
+
+    # Qodo PR#3 follow-up: gate flagged line 280 as uncovered — the guard
+    # for a target that has no test directory to measure at all.
+    def test_measured_missing_lines_without_a_tests_dir_pr4_followup(self):
+        plain = os.path.join(self.tmp, "no-tests")
+        os.makedirs(plain)
+        self.assertEqual(
+            review_module._measured_missing_lines(Path(plain)), (0.0, {}, None))
+
+    # Qodo PR#3 follow-up: gate flagged line 300 as uncovered — the guard
+    # for a test run that exits non-zero. run_cmd is patched so the real
+    # suite is never started; only the outcome is simulated.
+    def test_measured_missing_lines_when_the_test_run_fails_pr4_followup(self):
+        target = helpers.make_target(os.path.join(self.tmp, "target"))
+
+        def failing(argv, **kwargs):
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="boom")
+
+        with unittest.mock.patch.object(review_module, "run_cmd", failing):
+            self.assertEqual(
+                review_module._measured_missing_lines(Path(target)), (0.0, {}, None))
+
+    # Qodo PR#3 follow-up: gate flagged line 348 as uncovered — the guard
+    # for a value node that carries no end line: the finding stays a
+    # single-line finding instead of widening onto whatever follows.
+    def test_secret_finding_single_line_when_node_has_no_end_line_pr4_followup(self):
+        node = ast.Constant(value="supersecret123", lineno=5)
+        self.assertIsNone(node.end_lineno)
+        found = review_module._secret_value_finding(node, "api_key", "calc.py")
+        self.assertIsNotNone(found)
+        self.assertEqual((found["line"], found["end_line"]), (5, 5))
+
+    # Qodo PR#3 follow-up: gate flagged line 381 as uncovered — the
+    # conditional-expression branch: a secret picked by a conditional is
+    # still hardcoded in the source.
+    def test_secret_in_conditional_expression_flagged_pr4_followup(self):
+        data = self._review_target("ifexp-target", (
+            '"""Tiny calculator."""\n'
+            "\n"
+            "\n"
+            'api_key = "supersecret123" if debug else "othersecret456"\n'
+            "\n"
+            "\n"
+            "def add(a, b):\n"
+            "    return a + b\n"
+        ))
+        secrets = self._secrets(data)
+        self.assertTrue(secrets, "conditional secret missed: "
+                                 f"{json.dumps(data['findings'])[:600]}")
+        self.assertEqual(secrets[0]["severity"], "High")
+        self.assertTrue(secrets[0]["valid"])
+        self.assertEqual(secrets[0]["line"], 4)
+
+    # Qodo PR#3 follow-up: gate flagged line 455 as uncovered — the
+    # annotated-assignment branch: a name bound with a type annotation is
+    # an assignment like any other, while the bare annotation binds nothing.
+    def test_secret_in_annotated_assignment_flagged_pr4_followup(self):
+        data = self._review_target("annassign-target", (
+            '"""Tiny calculator."""\n'
+            "\n"
+            "\n"
+            'api_key: str = "supersecret123"\n'
+            "\n"
+            "api_key: str\n"
+            "\n"
+            "\n"
+            "def add(a, b):\n"
+            "    return a + b\n"
+        ))
+        secrets = self._secrets(data)
+        self.assertEqual({f["line"] for f in secrets}, {4},
+                         f"annotated secret misreported: {secrets!r}")
+        self.assertEqual(secrets[0]["severity"], "High")
+        self.assertTrue(secrets[0]["valid"])
+
+
 class TestReviewPrecision(unittest.TestCase):
     """The reviewer flags real code, not fixture text inside strings."""
 
@@ -946,6 +1114,634 @@ class TestReviewErrors(unittest.TestCase):
             "--out", os.path.join(self.tmp, "o", "review.json")])
         self.assertEqual(proc.returncode, helpers.USAGE_EXIT,
                          proc.stdout + proc.stderr)
+
+
+class TestReviewWorkflowStepsPr5(unittest.TestCase):
+    """Qodo PR#4 findings 5 and 1: a `continue-on-error` setting belongs to
+    its own workflow step, and a commented-out command is not an invocation.
+
+    Only the step that actually runs the gate can weaken it, and a command
+    that a YAML comment or a commented shell command disables no longer
+    runs — so it counts as removed, not as live.
+    """
+
+    WORKFLOW = (
+        "name: gate\n"
+        "on: [pull_request]\n"
+        "jobs:\n"
+        "  gate:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    steps:\n"
+        "      - name: Run the test suite\n"
+        "        run: python -m pytest tests/ -q\n"
+        "      - name: Demo-app smoke check (informational only)\n"
+        "        run: python -m ticketforge review --target examples/demo-app\n"
+        "      - name: Enforce the coverage floor\n"
+        "        run: python -m coverage report --fail-under=80\n"
+        "      - name: Run the factory gate\n"
+        "        run: python -m ticketforge gate --review review.json\n"
+    )
+
+    GATE_STEP = (
+        "      - name: Run the factory gate\n"
+        "        run: python -m ticketforge gate --review review.json\n"
+    )
+    SMOKE_STEP = (
+        "      - name: Demo-app smoke check (informational only)\n"
+        "        run: python -m ticketforge review --target examples/demo-app\n"
+    )
+
+    def setUp(self):
+        self.tmp = helpers.tmpdir(self)
+        self.ticket_json = _intake_ticket(self.tmp)
+        self.workflow = ".github/workflows/gate.yml"
+        self.repo = helpers.make_git_repo(os.path.join(self.tmp, "repo"), {
+            self.workflow: self.WORKFLOW,
+            "calc.py": helpers.CALC_PY,
+            "tests/__init__.py": "",
+            "tests/test_calc.py": helpers.TEST_CALC_PY,
+        })
+        self.base_sha = _git(self.repo, "rev-parse", "HEAD").stdout.strip()
+
+    def _change_workflow(self, text, message="change the workflow"):
+        with open(os.path.join(self.repo, self.workflow), "w") as fh:
+            fh.write(text)
+        _commit(self.repo, message)
+
+    def _review(self):
+        out = os.path.join(self.tmp, "review-out", "review.json")
+        proc = helpers.run_cli([
+            "review", "--target", self.repo, "--ticket", self.ticket_json,
+            "--diff-base", self.base_sha, "--out", out])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return helpers.read_json(out)
+
+    def test_continue_on_error_on_an_informational_step_is_not_flagged_pr5_finding_5(self):
+        self._change_workflow(self.WORKFLOW.replace(
+            "        run: python -m ticketforge review --target examples/demo-app\n",
+            "        continue-on-error: true\n"
+            "        run: python -m ticketforge review --target examples/demo-app\n"))
+        data = self._review()
+        blockers = [f for f in data["findings"]
+                    if f["valid"] and f["severity"] in ("High", "Medium")]
+        self.assertEqual(blockers, [],
+                         f"an informational step must not block the PR: {blockers!r}")
+        marker = [f for f in data["findings"]
+                  if "changed CI/config file" in f["message"]]
+        self.assertTrue(marker, f"the Low marker is missing: "
+                                f"{json.dumps(data['findings'])[:600]}")
+
+    def test_continue_on_error_on_the_gate_step_is_flagged_pr5_finding_5(self):
+        self._change_workflow(self.WORKFLOW.replace(
+            "        run: python -m ticketforge gate --review review.json\n",
+            "        continue-on-error: true\n"
+            "        run: python -m ticketforge gate --review review.json\n"))
+        data = self._review()
+        weakened = [f for f in data["findings"]
+                    if "continue-on-error" in f["message"]
+                    and f["severity"] == "Medium" and f["valid"]]
+        self.assertTrue(weakened, f"the gate step was let off the leash: "
+                                  f"{json.dumps(data['findings'])[:800]}")
+
+    def test_commented_out_gate_command_flagged_medium_pr5_finding_1(self):
+        self._change_workflow(self.WORKFLOW.replace(
+            "        run: python -m ticketforge gate --review review.json\n",
+            "        # run: python -m ticketforge gate --review review.json\n"))
+        data = self._review()
+        removed = [f for f in data["findings"]
+                   if "ticketforge gate" in f["message"]
+                   and f["severity"] == "Medium" and f["valid"]]
+        self.assertTrue(removed, f"commented-out gate command not flagged: "
+                                 f"{json.dumps(data['findings'])[:800]}")
+
+    def test_commented_shell_gate_command_flagged_medium_pr5_finding_1(self):
+        # Inside a `run: |` block the comment is a shell one: the command
+        # is still textually present, it just never runs any more.
+        self._change_workflow(self.WORKFLOW.replace(
+            "        run: python -m ticketforge gate --review review.json\n",
+            "        run: |\n"
+            "          # python -m ticketforge gate --review review.json\n"))
+        data = self._review()
+        removed = [f for f in data["findings"]
+                   if "ticketforge gate" in f["message"]
+                   and f["severity"] == "Medium" and f["valid"]]
+        self.assertTrue(removed, f"commented shell command not flagged: "
+                                 f"{json.dumps(data['findings'])[:800]}")
+
+    def test_the_first_step_of_the_block_is_examined_pr5_finding_5(self):
+        # A real steps block starts with `- uses: actions/checkout@v4`, and
+        # the gate is often the very first named step: dropping the first
+        # item of the block would hide both of these findings.
+        first_step_workflow = (
+            "name: gate\n"
+            "on: [pull_request]\n"
+            "jobs:\n"
+            "  gate:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - uses: actions/checkout@v4\n"
+            "      - name: Run the factory gate\n"
+            "        run: python -m ticketforge gate --review review.json\n"
+            "      - name: Enforce the coverage floor\n"
+            "        run: python -m coverage report --fail-under=80\n"
+        )
+        self._change_workflow(first_step_workflow)
+        data = self._review()
+        removed = [f for f in data["findings"]
+                   if "ticketforge gate" in f["message"]
+                   and f["severity"] == "Medium" and f["valid"]]
+        self.assertEqual(removed, [],
+                         "the first step still runs the gate: "
+                         f"{json.dumps(data['findings'])[:600]}")
+
+    def test_continue_on_error_on_the_first_gate_step_is_flagged_pr5_finding_5(self):
+        first_step_workflow = (
+            "name: gate\n"
+            "on: [pull_request]\n"
+            "jobs:\n"
+            "  gate:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - name: Run the factory gate\n"
+            "        run: python -m ticketforge gate --review review.json\n"
+            "      - name: Enforce the coverage floor\n"
+            "        run: python -m coverage report --fail-under=80\n"
+        )
+        self._change_workflow(first_step_workflow.replace(
+            "        run: python -m ticketforge gate --review review.json\n",
+            "        continue-on-error: true\n"
+            "        run: python -m ticketforge gate --review review.json\n"))
+        data = self._review()
+        weakened = [f for f in data["findings"]
+                    if "continue-on-error" in f["message"]
+                    and f["severity"] == "Medium" and f["valid"]]
+        self.assertTrue(weakened, f"the first gate step was let off the leash: "
+                                  f"{json.dumps(data['findings'])[:800]}")
+
+    def test_commented_first_gate_step_still_flagged_pr5_finding_1(self):
+        first_step_workflow = (
+            "name: gate\n"
+            "on: [pull_request]\n"
+            "jobs:\n"
+            "  gate:\n"
+            "    runs-on: ubuntu-latest\n"
+            "    steps:\n"
+            "      - name: Run the factory gate\n"
+            "        run: python -m ticketforge gate --review review.json\n"
+            "      - name: Enforce the coverage floor\n"
+            "        run: python -m coverage report --fail-under=80\n"
+        )
+        self._change_workflow(first_step_workflow.replace(
+            "        run: python -m ticketforge gate --review review.json\n",
+            "        # run: python -m ticketforge gate --review review.json\n"))
+        data = self._review()
+        removed = [f for f in data["findings"]
+                   if "ticketforge gate" in f["message"]
+                   and f["severity"] == "Medium" and f["valid"]]
+        self.assertTrue(removed, f"commented-out first gate step not flagged: "
+                                 f"{json.dumps(data['findings'])[:800]}")
+
+    def test_commented_gate_step_is_not_let_off_the_leash_pr5_finding_5(self):
+        # The gate command is commented out, so the step no longer runs the
+        # gate: its continue-on-error is inert, and the lost invocation is
+        # what gets reported instead.
+        self._change_workflow(self.WORKFLOW.replace(
+            "        run: python -m ticketforge gate --review review.json\n",
+            "        continue-on-error: true\n"
+            "        # run: python -m ticketforge gate --review review.json\n"))
+        data = self._review()
+        self.assertEqual(
+            [f for f in data["findings"]
+             if "continue-on-error" in f["message"]], [])
+        removed = [f for f in data["findings"]
+                   if "ticketforge gate" in f["message"]
+                   and f["severity"] == "Medium" and f["valid"]]
+        self.assertTrue(removed, f"lost gate invocation not flagged: "
+                                 f"{json.dumps(data['findings'])[:800]}")
+
+
+class TestReviewDeletedWorkflowPr5(unittest.TestCase):
+    """Qodo PR#4 finding 6: deleting a workflow, or emptying it of the gate,
+    must be reported instead of silently skipped."""
+
+    WORKFLOW = TestReviewWorkflowStepsPr5.WORKFLOW
+
+    def setUp(self):
+        self.tmp = helpers.tmpdir(self)
+        self.ticket_json = _intake_ticket(self.tmp)
+        self.workflow = ".github/workflows/gate.yml"
+        self.repo = helpers.make_git_repo(os.path.join(self.tmp, "repo"), {
+            self.workflow: self.WORKFLOW,
+            "calc.py": helpers.CALC_PY,
+            "tests/__init__.py": "",
+            "tests/test_calc.py": helpers.TEST_CALC_PY,
+        })
+        self.base_sha = _git(self.repo, "rev-parse", "HEAD").stdout.strip()
+
+    def _review(self):
+        out = os.path.join(self.tmp, "review-out", "review.json")
+        proc = helpers.run_cli([
+            "review", "--target", self.repo, "--ticket", self.ticket_json,
+            "--diff-base", self.base_sha, "--out", out])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return helpers.read_json(out)
+
+    def test_deleted_workflow_flagged_medium_pr5_finding_6(self):
+        os.remove(os.path.join(self.repo, self.workflow))
+        _commit(self.repo, "delete the gate workflow")
+        data = self._review()
+        deleted = [f for f in data["findings"]
+                   if "deleted" in f["message"]
+                   and f["severity"] == "Medium" and f["valid"]]
+        self.assertTrue(deleted, f"deleted workflow not flagged: "
+                                 f"{json.dumps(data['findings'])[:800]}")
+        marker = [f for f in data["findings"]
+                  if "changed CI/config file" in f["message"]]
+        self.assertTrue(marker, f"the Low manual-review marker is missing: "
+                                f"{json.dumps(data['findings'])[:600]}")
+        self.assertFalse(marker[0]["valid"])
+        self.assertIn(self.workflow, data.get("config_files", []))
+
+    def test_emptied_workflow_flagged_medium_pr5_finding_6(self):
+        # The file survives, its content does not: the gate is gone just the
+        # same, and an empty file must not be mistaken for "nothing to say".
+        with open(os.path.join(self.repo, self.workflow), "w") as fh:
+            fh.write("")
+        _commit(self.repo, "empty the gate workflow")
+        data = self._review()
+        deleted = [f for f in data["findings"]
+                   if "deleted" in f["message"]
+                   and f["severity"] == "Medium" and f["valid"]]
+        self.assertTrue(deleted, f"emptied workflow not flagged: "
+                                 f"{json.dumps(data['findings'])[:800]}")
+
+    def test_removed_fail_under_flagged_medium_pr5_finding_6(self):
+        with open(os.path.join(self.repo, self.workflow), "w") as fh:
+            fh.write(self.WORKFLOW.replace(
+                "        run: python -m coverage report --fail-under=80\n",
+                "        run: python -m coverage report\n"))
+        _commit(self.repo, "drop the coverage floor")
+        data = self._review()
+        weakened = [f for f in data["findings"]
+                    if "fail-under" in f["message"]
+                    and f["severity"] == "Medium" and f["valid"]]
+        self.assertTrue(weakened, f"removed fail-under not flagged: "
+                                  f"{json.dumps(data['findings'])[:800]}")
+
+    def test_commented_out_fail_under_flagged_medium_pr5_finding_6(self):
+            # The flag is still written, but a comment disables it: the floor is
+            # gone, and the workflow is reported for it.
+            with open(os.path.join(self.repo, self.workflow), "w") as fh:
+                fh.write(self.WORKFLOW.replace(
+                    "        run: python -m coverage report --fail-under=80\n",
+                    "        run: |\n"
+                    "          # python -m coverage report --fail-under=80\n"))
+            _commit(self.repo, "comment out the coverage floor")
+            data = self._review()
+            weakened = [f for f in data["findings"]
+                        if "fail-under" in f["message"]
+                        and f["severity"] == "Medium" and f["valid"]]
+            self.assertTrue(weakened, f"commented-out floor not flagged: "
+                                      f"{json.dumps(data['findings'])[:800]}")
+
+    def test_lowered_fail_under_still_flagged_once_pr5_finding_6(self):
+            with open(os.path.join(self.repo, self.workflow), "w") as fh:
+                fh.write(self.WORKFLOW.replace("--fail-under=80", "--fail-under=50"))
+            _commit(self.repo, "lower the coverage floor")
+            data = self._review()
+            weakened = [f for f in data["findings"]
+                        if "fail-under" in f["message"]
+                        and f["severity"] == "Medium" and f["valid"]]
+            self.assertEqual(len(weakened), 1,
+                             f"one weakening must be reported once: "
+                             f"{json.dumps(weakened)[:400]}")
+            self.assertIn("50", weakened[0]["message"])
+
+    def test_deleted_non_workflow_config_gets_the_marker_only_pr5_finding_6(self):
+            # A deleted config that never carried a gate setting is not a gate
+            # weakening: it still gets the Low manual-review marker.
+            helpers.write(os.path.join(self.repo, "ruff.toml"), "line-length = 88\n")
+            _commit(self.repo, "add a config file")
+            self.base_sha = _git(self.repo, "rev-parse", "HEAD").stdout.strip()
+            os.remove(os.path.join(self.repo, "ruff.toml"))
+            _commit(self.repo, "delete the config file")
+            data = self._review()
+            blockers = [f for f in data["findings"]
+                        if f["valid"] and f["severity"] in ("High", "Medium")]
+            self.assertEqual(blockers, [],
+                             f"an unrelated config must not block: {blockers!r}")
+            marker = [f for f in data["findings"]
+                      if "changed CI/config file" in f["message"]
+                      and f["file"] == "ruff.toml"]
+            self.assertTrue(marker, f"the Low marker is missing: "
+                                    f"{json.dumps(data['findings'])[:600]}")
+
+
+class TestReviewSecretBindingRenamePr5(unittest.TestCase):
+    """Qodo PR#4 finding 4: renaming a secret-looking binding introduces the
+    finding, even when the literal it binds to is left untouched.
+
+    A PR that only renames the binding on the line above an unchanged
+    multi-line literal changes no line of the value, so the finding is kept
+    through the binding's own line — pre-existing debt is still filtered out.
+    """
+
+    def setUp(self):
+        self.tmp = helpers.tmpdir(self)
+        self.ticket_json = _intake_ticket(self.tmp)
+        self.repo = helpers.make_git_repo(os.path.join(self.tmp, "repo"))
+        self.base_sha = _git(self.repo, "rev-parse", "HEAD").stdout.strip()
+
+    def _write_calc(self, calc):
+        with open(os.path.join(self.repo, "calc.py"), "w") as fh:
+            fh.write(calc)
+
+    def _review(self):
+        out = os.path.join(self.tmp, "review-out", "review.json")
+        proc = helpers.run_cli([
+            "review", "--target", self.repo, "--ticket", self.ticket_json,
+            "--diff-base", self.base_sha, "--out", out])
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return helpers.read_json(out)
+
+    @staticmethod
+    def _calc(binding):
+        return (
+            '"""Tiny calculator."""\n'
+            "\n"
+            "\n"
+            + binding + " = (\n"
+            '    "placeholder-value"\n'
+            ")\n"
+            "\n"
+            "\n"
+            "def add(a, b):\n"
+            "    return a + b\n"
+        )
+
+    def test_renamed_binding_keeps_its_finding_pr5_finding_4(self):
+        self._write_calc(self._calc("token"))
+        _commit(self.repo, "base with another binding name")
+        self._write_calc(self._calc("api_key"))
+        _commit(self.repo, "rename the binding")
+        data = self._review()
+        secrets = [f for f in data["findings"]
+                   if "secret" in f["message"] and f["file"] == "calc.py"]
+        self.assertTrue(secrets, "renaming the binding lost the High finding: "
+                                 f"{json.dumps(data['findings'])[:600]}")
+        found = secrets[0]
+        self.assertEqual(found["severity"], "High")
+        self.assertTrue(found["valid"])
+        # the reported line stays the value's line; the binding's own line
+        # is what this change actually touched.
+        self.assertEqual(found["line"], 5)
+        self.assertEqual(found["name_line"], 4)
+
+    def test_untouched_binding_debt_still_filtered_pr5_finding_4(self):
+        # Same shape, but the rename happens BEFORE the base commit: the
+        # debt predates the PR, so it must not block it.
+        self._write_calc(self._calc("api_key"))
+        _commit(self.repo, "base already carries the binding")
+        base_sha = _git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        self.base_sha = base_sha
+        with open(os.path.join(self.repo, "calc.py"), "a") as fh:
+            fh.write("\n\ndef extra():\n    return 1\n")
+        _commit(self.repo, "add a clean helper")
+        data = self._review()
+        secrets = [f for f in data["findings"] if "secret" in f["message"]]
+        self.assertEqual(secrets, [],
+                         f"pre-existing binding must not block the PR: {secrets!r}")
+
+
+class TestReviewCoverageScopePr5(unittest.TestCase):
+    """Qodo PR#4 finding 7: a fully covered file has coverage data, and a
+    test file is outside the measured scope altogether."""
+
+    def setUp(self):
+        self.tmp = helpers.tmpdir(self)
+        self.ticket = {"id": "TF-TEST-001", "title": "Add a helper",
+                       "source": "ticket.json", "acceptance_criteria": ["x"]}
+        self.repo = helpers.make_git_repo(os.path.join(self.tmp, "repo"))
+        self.cov = os.path.join(self.tmp, "coverage.json")
+
+    def _write_cov(self, files):
+        helpers.write(self.cov, json.dumps(
+            {"totals": {"percent_covered": 91.2},
+             "files": {name: {"missing_lines": lines}
+                       for name, lines in files.items()}}))
+        return self.cov
+
+    def _touch(self, rel, body):
+        with open(os.path.join(self.repo, rel), "a") as fh:
+            fh.write(body)
+
+    def _review(self, cover):
+        real = review_module.run_cmd
+
+        def guard(argv, **kwargs):
+            if "trace" in argv:
+                raise AssertionError(
+                    "the review must not re-run the suite under trace when "
+                    "--coverage-json is given")
+            return real(argv, **kwargs)
+
+        with unittest.mock.patch.object(review_module, "run_cmd", guard):
+            return review_module.review_target(Path(self.repo), self.ticket,
+                                               coverage_json=cover)
+
+    def test_fully_covered_file_has_no_missing_data_note_pr5_finding_7(self):
+        self._touch("calc.py", "\n\ndef unused(x):\n    return x * 2\n")
+        report = self._review(self._write_cov({"calc.py": []}))
+        self.assertEqual(
+            [f for f in report["findings"] if "no coverage data" in f["message"]], [],
+            f"a fully covered file was reported as unmeasured: "
+            f"{json.dumps(report['findings'])[:600]}")
+
+    def test_modified_test_file_gets_no_coverage_note_pr5_finding_7(self):
+        self._touch("tests/test_calc.py",
+                    "\n\ndef test_extra():\n    self.assertEqual(1, 1)\n")
+        report = self._review(self._write_cov({"calc.py": []}))
+        notes = [f for f in report["findings"]
+                 if "coverage" in f["message"] and "tests/" in f["file"]]
+        self.assertEqual(notes, [],
+                         f"test files are outside the measured scope: {notes!r}")
+
+    def test_unmeasured_source_file_still_flagged_pr5_finding_7(self):
+        # A package file absent from the report is still reported: the note
+        # is scoped, it is not removed.
+        self._touch("calc.py", "\n\ndef unused(x):\n    return x * 2\n")
+        report = self._review(self._write_cov({"other.py": [1]}))
+        missing = [f for f in report["findings"]
+                   if "no coverage data" in f["message"]]
+        self.assertEqual([f["file"] for f in missing], ["calc.py"],
+                         f"unexpected findings: {json.dumps(report['findings'])[:600]}")
+
+
+class TestReviewWorkflowParsingPr5(unittest.TestCase):
+    """The step splitter itself: where a step starts, where it stops, and
+    which of its lines a comment disables."""
+
+    def test_a_steps_block_without_one_yields_no_step(self):
+        self.assertEqual(
+            review_module._workflow_steps(["name: gate\n", "on: [push]\n"]), [])
+
+    def test_a_line_before_the_first_item_is_context_not_a_step(self):
+        steps = review_module._workflow_steps([
+            "jobs:\n",
+            "  gate:\n",
+            "    steps:\n",
+            "      # steps of the gate job\n",
+            "      - name: Run the factory gate\n",
+            "        run: python -m ticketforge gate --review review.json\n",
+        ])
+        self.assertEqual([step[0][1].strip() for step in steps],
+                         ["- name: Run the factory gate"])
+        self.assertEqual([lineno for lineno, _line in steps[0]], [5, 6])
+
+    def test_the_steps_block_ends_at_the_next_key(self):
+        # A second job in the same file: its keys are indented less than the
+        # steps, so they cannot belong to the first job's last step.
+        steps = review_module._workflow_steps([
+            "jobs:\n",
+            "  gate:\n",
+            "    steps:\n",
+            "      - name: Run the factory gate\n",
+            "        run: python -m ticketforge gate --review review.json\n",
+            "  monitor:\n",
+            "    runs-on: ubuntu-latest\n",
+            "    steps:\n",
+            "      - name: Monitor\n",
+            "        run: python -m ticketforge monitor\n",
+        ])
+        self.assertEqual([step[0][1].strip() for step in steps],
+                         ["- name: Run the factory gate", "- name: Monitor"])
+        self.assertEqual([lineno for lineno, _line in steps[0]], [4, 5])
+
+
+class TestReviewUnpackedTargetPr5(unittest.TestCase):
+    """An unpacking target is examined element by element, but the value it
+    binds is not a literal: no secret is reported where there is none."""
+
+    def setUp(self):
+        self.tmp = helpers.tmpdir(self)
+        self.ticket_json = _intake_ticket(self.tmp)
+
+    def _review(self, name, calc):
+        target = helpers.make_target(os.path.join(self.tmp, name), {
+            "calc.py": calc, "tests/__init__.py": ""})
+        proc, path = _run_review(self.tmp, target, self.ticket_json)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return helpers.read_json(path)
+
+    def test_unpacked_tuple_target_is_examined_without_a_false_positive(self):
+        data = self._review("unpack-target", (
+            '"""Tiny calculator."""\n'
+            "\n"
+            "\n"
+            '(self.api_key, other) = ("supersecret123", "plain")\n'
+            "\n"
+            "\n"
+            "def add(a, b):\n"
+            "    return a + b\n"
+        ))
+        self.assertEqual([f for f in data["findings"] if "secret" in f["message"]],
+                         [], f"an unpacked tuple is not a literal binding: "
+                            f"{json.dumps(data['findings'])[:600]}")
+
+    def test_attribute_assignment_still_reports_a_secret(self):
+        # The Attribute branch of the same scan does report: the name is
+        # secret-looking and the value is a literal.
+        data = self._review("attribute-target", (
+            '"""Tiny calculator."""\n'
+            "\n"
+            "\n"
+            "class Ledger:\n"
+            "    api_key = \"supersecret123\"\n"
+        ))
+        secrets = [f for f in data["findings"] if "secret" in f["message"]]
+        self.assertEqual([f["line"] for f in secrets], [5],
+                         f"attribute secret misreported: {json.dumps(secrets)[:400]}")
+        self.assertEqual(secrets[0]["severity"], "High")
+        self.assertTrue(secrets[0]["valid"])
+
+
+class TestReviewDocstringSpansPr5(unittest.TestCase):
+    """Qodo PR#4 finding 3: the docstring spans the resolver must not edit."""
+
+    def test_docstring_line_numbers_cover_the_whole_docstring(self):
+        self.assertEqual(
+            review_module.docstring_line_numbers(
+                '"""Module."""\n'
+                "\n"
+                "\n"
+                "def add(a, b):\n"
+                '    """Sum.\n'
+                "\n"
+                "    More.\n"
+                '    """\n'
+                "    return a + b\n"
+            ),
+            {1, 5, 6, 7, 8})
+
+    def test_docstring_line_numbers_empty_for_a_file_that_does_not_parse(self):
+        self.assertEqual(
+            review_module.docstring_line_numbers("def broken(:\n"), set())
+
+
+class TestReviewShortSecretLiteralPr5(unittest.TestCase):
+    """A secret-looking name bound to a short literal is not a secret: there
+    is nothing in it to leak."""
+
+    def setUp(self):
+        self.tmp = helpers.tmpdir(self)
+        self.ticket_json = _intake_ticket(self.tmp)
+
+    def _review(self, name, calc):
+        target = helpers.make_target(os.path.join(self.tmp, name), {
+            "calc.py": calc, "tests/__init__.py": ""})
+        proc, path = _run_review(self.tmp, target, self.ticket_json)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return helpers.read_json(path)
+
+    def test_short_literal_is_not_a_secret(self):
+        data = self._review("short-target", (
+            '"""Tiny calculator."""\n'
+            "\n"
+            "\n"
+            'api_key = "short"\n'
+            "\n"
+            "\n"
+            "def add(a, b):\n"
+            "    return a + b\n"
+        ))
+        self.assertEqual([f for f in data["findings"] if "secret" in f["message"]],
+                         [], f"a short literal is not a secret: "
+                            f"{json.dumps(data['findings'])[:600]}")
+
+    def test_a_parameter_default_that_is_too_short_is_not_a_secret(self):
+        data = self._review("short-default-target", (
+            '"""Tiny calculator."""\n'
+            "\n"
+            "\n"
+            "def connect(password=\"short\"):\n"
+            "    return password\n"
+        ))
+        self.assertEqual([f for f in data["findings"] if "secret" in f["message"]],
+                         [], f"a short default is not a secret: "
+                            f"{json.dumps(data['findings'])[:600]}")
+
+    def test_a_keyword_default_that_is_too_short_is_not_a_secret(self):
+        data = self._review("short-keyword-target", (
+            '"""Tiny calculator."""\n'
+            "\n"
+            "\n"
+            "def connect(*, api_key=\"nope\"):\n"
+            "    return api_key\n"
+        ))
+        self.assertEqual([f for f in data["findings"] if "secret" in f["message"]],
+                         [], f"a short keyword default is not a secret: "
+                            f"{json.dumps(data['findings'])[:600]}")
+
 
 
 if __name__ == "__main__":

@@ -17,13 +17,19 @@ Rules
   -> Medium, valid. The measured lines come from the ``coverage json`` report
   given with ``--coverage-json`` when there is one (the gate measures before
   it reviews), and are otherwise measured with stdlib ``trace``; a measurement
-  that times out is reported as a Low, invalid finding, never raised.
+  that times out is reported as a Low, invalid finding, never raised. A file
+  the report measures with no missing line at all is covered, and a file
+  outside the measured scope (``tests/``) is not reported as unmeasured.
 
 CI/config files: a changed workflow is scanned for a weakened gate — a lower
-``fail-under``, ``continue-on-error`` on the gate step, a removed
-``ticketforge gate`` invocation -> Medium, valid. Any other changed config
-file gets a Low, invalid "manual review" marker. Every examined path is
-listed in the report under ``config_files``.
+``fail-under``, ``continue-on-error`` on the step that runs the gate, a
+removed ``ticketforge gate`` invocation, or a workflow deleted along with
+the gate it carried -> Medium, valid. The workflow is read step by step and
+with its comments thrown away: a ``continue-on-error`` setting only weakens
+the gate when it sits on the step that runs it, and a command a comment
+disables does not run any more. Any other changed config file gets a Low,
+invalid "manual review" marker. Every examined path is listed in the report
+under ``config_files``.
 
 Scope: without ``--diff-base`` the review covers the working-tree diff
 (falling back to every Python file under the target). With
@@ -62,6 +68,12 @@ GATE_INVOCATION_RE = re.compile(r"ticketforge\s+gate")
 FAIL_UNDER_RE = re.compile(r"fail-under[=\s]+(?P<value>[\d.]+)")
 CONTINUE_ON_ERROR_RE = re.compile(r"continue-on-error:\s*['\"]?true")
 COVERAGE_FLOOR = 80
+# A steps block (`    steps:` then one list item per step).
+STEPS_BLOCK_RE = re.compile(r"^\s*steps:\s*(#.*)?$")
+STEP_ITEM_RE = re.compile(r"^(?P<indent>\s*)-\s+\S")
+# Paths the suite measures nothing for: the coverage report scopes its
+# source to the shipped package, so a test file has no measured line.
+UNMEASURED_SCOPE_PREFIX = "tests/"
 
 
 def _is_config_path(rel: str) -> bool:
@@ -115,14 +127,137 @@ def _base_config_text(target: Path, rel: str, base: str | None) -> str:
     return proc.stdout if proc.returncode == 0 else ""
 
 
+def _is_comment_line(line: str) -> bool:
+    """True for a YAML comment line and for a commented-out shell command.
+
+    A line that starts with ``#`` runs nothing wherever it sits: at the
+    mapping level it is a YAML comment, and inside a ``run:`` block it is a
+    comment the *shell* discards.
+    """
+    return line.lstrip().startswith("#")
+
+
+def _workflow_steps(lines: list[str]) -> list[list[tuple[int, str]]]:
+    """(line number, line) pairs of a workflow, grouped per job step.
+
+    A step is the block a list item (``- name:`` / ``- uses:`` / ``- run:``)
+    opens: it owns every line indented deeper, until the next item at the
+    same indentation, the end of its ``steps:`` block (a line indented less
+    than the steps), or the next ``steps:`` block of another job. Empty when
+    the file carries no ``steps:`` key — a config that is not a workflow has
+    no step to blame.
+    """
+    steps: list[list[tuple[int, str]]] = []
+    current: list[tuple[int, str]] | None = None
+    indent: int | None = None
+    in_block = False
+    for lineno, line in enumerate(lines, start=1):
+        if STEPS_BLOCK_RE.match(line):
+            if current:
+                steps.append(current)
+            current, indent, in_block = None, None, True
+            continue
+        if not in_block or not line.strip():
+            continue
+        pad = len(line) - len(line.lstrip())
+        item = STEP_ITEM_RE.match(line)
+        if indent is None:
+            if item is None:
+                continue  # context line before the first step
+            indent = pad
+            current = []  # the first item opens the first step
+        elif pad < indent:
+            in_block = False  # the steps block is over
+            continue
+        elif pad == indent and item is not None:
+            if current:
+                steps.append(current)
+            current = []
+        if current is not None:
+            current.append((lineno, line))
+    if current:
+        steps.append(current)
+    return steps
+
+
+def _live_entries(step: list[tuple[int, str]]) -> list[tuple[int, str]]:
+    """A step's entries without the lines a comment disables."""
+    return [(lineno, line) for lineno, line in step
+            if not _is_comment_line(line)]
+
+
+def _invokes_gate(lines: list[str]) -> bool:
+    """True when a step of the workflow still runs the gate command.
+
+    Only the live lines of a step count: a command a comment disables is
+    still written text, but it no longer runs the gate.
+    """
+    for step in _workflow_steps(lines):
+        for _lineno, line in _live_entries(step):
+            if GATE_INVOCATION_RE.search(line):
+                return True
+    return False
+
+
+def _floor_values(lines: list[str]) -> list[float]:
+    """Coverage floors carried by the non-comment lines of `lines`."""
+    values: list[float] = []
+    for line in lines:
+        if _is_comment_line(line):
+            continue
+        found = FAIL_UNDER_RE.search(line)
+        if found:
+            values.append(float(found.group("value")))
+    return values
+
+
+def _enforces_floor(lines: list[str]) -> bool:
+    """True when a live line still enforces a floor at or above the minimum."""
+    return any(value >= COVERAGE_FLOOR for value in _floor_values(lines))
+
+
+def _deleted_config_findings(rel: str, base_lines: list[str],
+                             is_workflow: bool) -> list[dict]:
+    """Findings for a config file this change emptied or deleted.
+
+    Whatever the base carried left with the file: the gate invocation, the
+    coverage floor, or the workflow itself. A file that carried none of
+    those is only worth the Low manual-review marker.
+    """
+    reasons: list[str] = []
+    if _invokes_gate(base_lines):
+        reasons.append("a `ticketforge gate` invocation")
+    if _enforces_floor(base_lines):
+        reasons.append(f"a coverage floor of at least {COVERAGE_FLOOR}")
+    if is_workflow:
+        reasons.append("a CI workflow")
+    findings: list[dict] = []
+    if reasons:
+        findings.append({
+            "severity": "Medium", "file": rel, "line": 1,
+            "message": (
+                f"deleted {'CI workflow' if is_workflow else 'config file'} "
+                f"{rel} — it carried " + " and ".join(reasons)
+                + " at the base commit"),
+            "valid": True})
+    findings.append({"severity": "Low", "file": rel, "line": 1,
+                     "message": f"changed CI/config file — manual review: {rel}",
+                     "valid": False})
+    return findings
+
+
 def _config_findings(target: Path, paths: list[Path], base: str | None) -> list[dict]:
     """Findings for changed CI/config files.
 
     A workflow is checked for a gate weakened by *this* change: a line that
     already existed at the base is not a weakening, so unrelated PRs are not
-    blamed for debt that predates them. Every examined file also gets a Low,
-    invalid "manual review" marker — the reviewer cannot judge a YAML edit
-    line by line.
+    blamed for debt that predates them. The workflow is read step by step,
+    comments thrown away: a ``continue-on-error`` setting only weakens the
+    gate when it sits on the step that runs it, and a command a comment
+    disables no longer runs the gate. A workflow whose content is gone is
+    reported, not skipped. Every examined file also gets a Low, invalid
+    "manual review" marker — the reviewer cannot judge a YAML edit line by
+    line.
     """
     findings: list[dict] = []
     for path in paths:
@@ -130,42 +265,67 @@ def _config_findings(target: Path, paths: list[Path], base: str | None) -> list[
         try:
             text = path.read_text(encoding="utf-8")
         except OSError:
-            continue
+            text = ""
         base_text = _base_config_text(target, rel, base)
         base_lines = base_text.splitlines()
         lines = text.splitlines()
         is_workflow = rel.startswith(".github/workflows/") and rel.endswith(
             (".yml", ".yaml"))
-        invokes_gate = GATE_INVOCATION_RE.search(text) is not None
+        if not text:
+            if not base_text:
+                continue  # nothing here and nothing at the base: nothing to review
+            findings.extend(_deleted_config_findings(rel, base_lines, is_workflow))
+            continue
+        added = {n for n, line in enumerate(lines, start=1)
+                 if line not in base_lines}
         if is_workflow:
-            for lineno, line in enumerate(lines, start=1):
-                if line in base_lines:
-                    continue  # pre-existing line — not introduced here
+            lowered: list[dict] = []
+            for lineno in sorted(added):
+                line = lines[lineno - 1]
+                if _is_comment_line(line):
+                    continue
                 found = FAIL_UNDER_RE.search(line)
                 if found and float(found.group("value")) < COVERAGE_FLOOR:
-                    findings.append({
+                    lowered.append({
                         "severity": "Medium", "file": rel, "line": lineno,
                         "message": (
                             f"workflow weakens the gate: fail-under="
                             f"{found.group('value')} is below the "
                             f"{COVERAGE_FLOOR} floor"),
                         "valid": True})
-                if invokes_gate and CONTINUE_ON_ERROR_RE.search(line):
-                    findings.append({
-                        "severity": "Medium", "file": rel, "line": lineno,
-                        "message": (
-                            "workflow sets continue-on-error on a step that "
-                            "runs the gate — a failing gate would not fail the job"),
-                        "valid": True})
-            if not invokes_gate and GATE_INVOCATION_RE.search(base_text):
+            findings.extend(lowered)
+            for step in _workflow_steps(lines):
+                live = _live_entries(step)
+                runs_gate = any(GATE_INVOCATION_RE.search(line)
+                                for _lineno, line in live)
+                for lineno, line in live:
+                    if (lineno in added and runs_gate
+                            and CONTINUE_ON_ERROR_RE.search(line)):
+                        findings.append({
+                            "severity": "Medium", "file": rel, "line": lineno,
+                            "message": (
+                                "workflow sets continue-on-error on a step that "
+                                "runs the gate — a failing gate would not fail the job"),
+                            "valid": True})
+            if not _invokes_gate(lines) and _invokes_gate(base_lines):
                 # The gate invocation disappeared: report it on the first
                 # line this change introduced, or on the file when the whole
                 # file was replaced.
-                first = next((n for n, line in enumerate(lines, start=1)
-                              if line not in base_lines), 1)
+                first = min(added) if added else 1
                 findings.append({
                     "severity": "Medium", "file": rel, "line": first,
                     "message": "workflow no longer invokes `ticketforge gate`",
+                    "valid": True})
+            elif (not lowered and _enforces_floor(base_lines)
+                    and not _enforces_floor(lines)):
+                # The line that carried the floor is gone without being
+                # replaced by a weaker one.
+                first = min(added) if added else 1
+                findings.append({
+                    "severity": "Medium", "file": rel, "line": first,
+                    "message": (
+                        f"workflow no longer enforces the coverage floor "
+                        f"(fail-under >= {COVERAGE_FLOOR})"),
                     "valid": True})
         findings.append({"severity": "Low", "file": rel, "line": 1,
                          "message": f"changed CI/config file — manual review: {rel}",
@@ -240,9 +400,10 @@ def _missing_lines_from_coverage_json(path: Path) -> tuple[dict[str, set[int]], 
     missed: dict[str, set[int]] = {}
     for name, info in files.items():
         missing = info.get("missing_lines") if isinstance(info, dict) else None
-        if not missing:
-            continue
+        if missing is None:
+            continue  # the report says nothing about this file
         rel = str(name).replace("\\", "/").lstrip("./")
+        # An empty list is data, not an absence: the file is fully covered.
         missed[rel] = set(missing)
     ratio = None
     totals = data.get("totals")
@@ -335,19 +496,25 @@ def measure_coverage(target: Path) -> tuple[float, dict[str, set[int]]]:
 
 
 def _secret_finding(name: str, rel: str, node: ast.expr, severity: str,
-                    message: str, valid: bool) -> dict:
+                    message: str, valid: bool, name_line: int | None = None) -> dict:
     """A secret finding located on the source span of `node`.
 
     ``line`` .. ``end_line`` is the span of the value itself, not of the
     statement that binds it: a keyword argument or a continuation line
     inside a multi-line call/assignment is where the secret really is.
+    ``name_line`` is where the binding's name sits — the assignment target,
+    the keyword argument, the parameter — so a change that renames the
+    binding is recognised even when the literal it binds to is untouched.
     """
     line = node.lineno
     end_line = node.end_lineno
     if end_line is None or end_line < line:
         end_line = line
-    return {"severity": severity, "file": rel, "line": line, "end_line": end_line,
-            "message": message, "valid": valid}
+    found = {"severity": severity, "file": rel, "line": line, "end_line": end_line,
+             "message": message, "valid": valid}
+    if name_line is not None:
+        found["name_line"] = name_line
+    return found
 
 
 def _static_string(value: ast.expr) -> str | None:
@@ -370,16 +537,18 @@ def _static_string(value: ast.expr) -> str | None:
     return None
 
 
-def _secret_value_finding(value: ast.expr, name: str, rel: str) -> dict | None:
+def _secret_value_finding(value: ast.expr, name: str, rel: str,
+                          name_line: int | None = None) -> dict | None:
     """Finding for a secret-looking `name` bound to `value`, or None."""
     if isinstance(value, ast.Constant) and isinstance(value.value, str):
         if len(value.value) >= 8:
             return _secret_finding(name, rel, value, "High",
-                                   f"hardcoded secret assigned to '{name}'", True)
+                                   f"hardcoded secret assigned to '{name}'", True,
+                                   name_line)
         return None
     if isinstance(value, ast.IfExp):
-        return (_secret_value_finding(value.body, name, rel)
-                or _secret_value_finding(value.orelse, name, rel))
+        return (_secret_value_finding(value.body, name, rel, name_line)
+                or _secret_value_finding(value.orelse, name, rel, name_line))
     if isinstance(value, ast.BinOp):
         # A concatenation of string literals is still a hardcoded secret;
         # a value built from anything dynamic is not.
@@ -388,29 +557,31 @@ def _secret_value_finding(value: ast.expr, name: str, rel: str) -> dict | None:
             return _secret_finding(
                 name, rel, value, "High",
                 f"hardcoded secret assigned to '{name}' "
-                f"(concatenated literal, {len(literal)} chars)", True)
+                f"(concatenated literal, {len(literal)} chars)", True,
+                name_line)
         return None
     if isinstance(value, ast.Call):
         return _secret_finding(
             name, rel, value, "Low",
-            f"possible secret '{name}' assigned from a call — needs human check", False)
+            f"possible secret '{name}' assigned from a call — needs human check",
+            False, name_line)
     return None
 
 
 def _check_secret_target(target: ast.expr, value: ast.expr, rel: str,
                          findings: list[dict]) -> None:
     """Append a finding when `target` is a secret-looking name bound to `value`."""
-    names: list[str] = []
+    names: list[tuple[str, ast.expr]] = []
     if isinstance(target, ast.Name):
-        names = [target.id]
+        names = [(target.id, target)]
     elif isinstance(target, ast.Attribute):
-        names = [target.attr]
+        names = [(target.attr, target)]
     elif isinstance(target, (ast.Tuple, ast.List)):
-        names = [e.id for e in target.elts if isinstance(e, ast.Name)]
-        names += [e.attr for e in target.elts if isinstance(e, ast.Attribute)]
-    for name in names:
+        names = [(e.id, e) for e in target.elts if isinstance(e, ast.Name)]
+        names += [(e.attr, e) for e in target.elts if isinstance(e, ast.Attribute)]
+    for name, node in names:
         if SECRET_NAMES.search(name):
-            found = _secret_value_finding(value, name, rel)
+            found = _secret_value_finding(value, name, rel, node.lineno)
             if found is not None:
                 findings.append(found)
 
@@ -433,7 +604,7 @@ def _secret_default_findings(node: ast.AST, rel: str) -> list[dict]:
     findings: list[dict] = []
     for arg, default in pairs:
         if SECRET_NAMES.search(arg.arg):
-            found = _secret_value_finding(default, arg.arg, rel)
+            found = _secret_value_finding(default, arg.arg, rel, arg.lineno)
             if found is not None:
                 findings.append(found)
     return findings
@@ -456,7 +627,8 @@ def _ast_secret_findings(tree: ast.AST, rel: str) -> list[dict]:
         elif isinstance(node, ast.Call):
             for kw in node.keywords:
                 if kw.arg is not None and SECRET_NAMES.search(kw.arg):
-                    found = _secret_value_finding(kw.value, kw.arg, rel)
+                    found = _secret_value_finding(kw.value, kw.arg, rel,
+                                                  kw.lineno)
                     if found is not None:
                         findings.append(found)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
@@ -481,14 +653,14 @@ def _regex_secret_findings(lines: list[str], rel: str) -> list[dict]:
     return findings
 
 
-def _docstring_todo_findings(tree: ast.AST, rel: str) -> list[dict]:
-    """Markers left in the docstrings of the module, classes and functions.
+def _docstrings(tree: ast.AST) -> list[ast.Constant]:
+    """The docstring literals of the module, its classes and its functions.
 
-    Only docstrings count — the first ``Expr(Constant(str))`` of a body.
+    Only a docstring counts — the first ``Expr(Constant(str))`` of a body.
     Every other string literal is data (a fixture, a message, a doc example)
-    and is deliberately ignored.
+    and is deliberately left out.
     """
-    findings: list[dict] = []
+    found: list[ast.Constant] = []
     for node in ast.walk(tree):
         if not isinstance(node, (ast.Module, ast.ClassDef,
                                  ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -499,6 +671,31 @@ def _docstring_todo_findings(tree: ast.AST, rel: str) -> list[dict]:
         doc = body[0].value
         if not (isinstance(doc, ast.Constant) and isinstance(doc.value, str)):
             continue
+        found.append(doc)
+    return found
+
+
+def docstring_line_numbers(text: str) -> set[int]:
+    """Line numbers covered by a docstring of the module / a class / a function.
+
+    A ``#`` inside a docstring is text, not a comment: the resolver needs to
+    know those lines before it edits one of them. A file that does not parse
+    has no known docstring, so the set is empty.
+    """
+    numbers: set[int] = set()
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return numbers
+    for doc in _docstrings(tree):
+        numbers.update(range(doc.lineno, (doc.end_lineno or doc.lineno) + 1))
+    return numbers
+
+
+def _docstring_todo_findings(tree: ast.AST, rel: str) -> list[dict]:
+    """Markers left in the docstrings of the module, classes and functions."""
+    findings: list[dict] = []
+    for doc in _docstrings(tree):
         for match in TODO_RE.finditer(doc.value):
             line = doc.lineno + doc.value[:match.start()].count("\n")
             findings.append({"severity": "Medium", "file": rel, "line": line,
@@ -557,14 +754,20 @@ def _unused_import_findings(tree: ast.AST, rel: str) -> list[dict]:
 
 
 def _finding_touches_changed_lines(finding: dict, modified: dict[str, set[int]]) -> bool:
-    """True when the finding's source span crosses a changed line.
+    """True when the finding's source span — or the name it binds — crosses
+    a changed line.
 
-    Findings without an ``end_line`` are single-line findings; findings whose
-    file was not changed at all never touch a changed line.
+    A secret finding points at its value, so a PR that only renames the
+    binding above an untouched literal changes none of the value's lines:
+    the binding's own line is what the change touches, and it keeps the
+    finding. Findings without an ``end_line`` are single-line findings;
+    findings whose file was not changed at all never touch a changed line.
     """
     changed = modified.get(finding["file"])
     if not changed:
         return False
+    if finding.get("name_line") in changed:
+        return True
     return any(finding["line"] <= ln <= finding.get("end_line", finding["line"])
                for ln in changed)
 
@@ -634,6 +837,8 @@ def review_target(target: Path, ticket: dict, base: str | None = None,
     if coverage_json is not None:
         index, _ratio = _missing_lines_from_coverage_json(Path(coverage_json))
         for rel in sorted(modified):
+            if rel.startswith(UNMEASURED_SCOPE_PREFIX):
+                continue  # outside the measured scope: the suite measures the package
             missing = _lookup_missing_lines(index, rel)
             if missing is None:
                 findings.append({"severity": "Low", "file": rel, "line": 0,
@@ -648,7 +853,7 @@ def review_target(target: Path, ticket: dict, base: str | None = None,
         _ratio, missed, failure = _measured_missing_lines(target)
         if failure is not None:
             findings.append({"severity": "Low", "file": "", "line": 0,
-                             "message": f"{failure} — modified-line coverage not verified",
+                             "message": failure,
                              "valid": False})
         for rel, lines_no in modified.items():
             for ln in sorted(lines_no & missed.get(rel, set())):
