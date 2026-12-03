@@ -11,8 +11,8 @@ Modes (all write ``gate-verdict.json``):
 - ``gate --review <review.json> --tests-pass <true|false> --coverage <float>``
   (contract mode — verdict from the given evidence)
 - ``gate --pr <number>`` (recompute the gate for a PR: fetch the PR via
-  ``gh api``, review the PR checkout — files/lines changed vs the PR
-  base — run its tests, measure coverage)
+  ``gh api``, verify the checkout is the PR head, review the PR checkout —
+  files/lines changed vs the PR base — run its tests, measure coverage)
 - ``gate --run <run-id>`` (recompute from ``evidence/runs/<run-id>/``)
 """
 
@@ -28,6 +28,7 @@ from .common import (
     TicketForgeError,
     UsageError,
     read_json,
+    run_cmd,
     write_json,
 )
 from .pr import gh_api, parse_github_remote
@@ -94,6 +95,14 @@ def _ticket_from_pr(pr: dict, number: int) -> dict:
     }
 
 
+def _local_head(repo_path: Path) -> str:
+    """HEAD of the checkout under review, or '' when it cannot be read."""
+    proc = run_cmd(["git", "-C", str(repo_path), "rev-parse", "HEAD"], timeout=30)
+    if proc.returncode != 0:
+        return ""
+    return proc.stdout.strip()
+
+
 def cmd_gate_pr(number: int, repo: str = ".", out_path: str | None = None) -> dict:
     """Recompute the gate for a PR number from the current checkout."""
     from .review import cmd_review, measure_coverage
@@ -111,6 +120,24 @@ def cmd_gate_pr(number: int, repo: str = ".", out_path: str | None = None) -> di
         pr = gh_api("GET", f"repos/{owner}/{name}/pulls/{number}")
     except TicketForgeError as exc:
         raise UsageError(f"gate: cannot fetch PR #{number} from {owner}/{name}: {exc}")
+    # The PR is only gateable when the checkout IS the PR head: otherwise
+    # the base...HEAD diff is empty (run from the base branch) or reviews
+    # unrelated code, and the verdict says nothing about the PR.
+    head_sha = (pr.get("head") or {}).get("sha", "")
+    local_head = _local_head(repo_path)
+    if not head_sha:
+        raise UsageError(
+            f"gate: PR #{number} has no head sha — cannot verify what is being "
+            f"reviewed (checkout is {local_head or 'not a git repository'})")
+    if not local_head:
+        raise UsageError(
+            f"gate: cannot read the HEAD of {repo_path} — checkout the PR head "
+            f"{head_sha} and re-run")
+    if local_head != head_sha:
+        raise UsageError(
+            f"gate: PR #{number} head {head_sha} does not match this checkout's "
+            f"HEAD {local_head} — check out the PR branch (git fetch origin "
+            f"pull/{number}/head && git checkout FETCH_HEAD) and re-run")
     ticket = _ticket_from_pr(pr, number)
     base_sha = (pr.get("base") or {}).get("sha")
     ticket_path = repo_path / ".ticketforge-pr-ticket.json"

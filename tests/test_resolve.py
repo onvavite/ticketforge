@@ -12,6 +12,7 @@ auto-fixable. Findings that the re-review no longer sees are dropped
 — a stale finding (file absent from the code) resolves to exit 0.
 """
 
+import ast
 import os
 import sys
 import unittest
@@ -53,6 +54,50 @@ TODO_AND_SECRET_TARGET = {
         "\n"
         "def add(a, b):\n"
         "    # TODO: remove this marker\n"
+        "    return a + b\n"
+    ),
+    "tests/__init__.py": "",
+}
+
+# Qodo PR#4 finding 2: the secret sits in a function signature, where the
+# resolver's whole-line rewrite used to delete the header.
+SECRET_DEFAULT_TARGET = {
+    "calc.py": (
+        '"""Tiny calculator."""\n'
+        "\n"
+        "\n"
+        "def connect(password=\"hunter2hunter2\"):\n"
+        "    return password\n"
+    ),
+    "tests/__init__.py": "",
+}
+
+# Qodo PR#4 finding 2: the secret is a keyword argument of a multi-line
+# call, followed by a comma — rewriting the whole line drops it.
+SECRET_KEYWORD_TARGET = {
+    "calc.py": (
+        '"""Tiny calculator."""\n'
+        "\n"
+        "\n"
+        "def connect():\n"
+        "    client = make_client(\n"
+        '        api_key="supersecret123",\n'
+        "        port=8080,\n"
+        "    )\n"
+        "    return client\n"
+    ),
+    "tests/__init__.py": "",
+}
+
+# Qodo PR#4 finding 3: a marker inside a single-line docstring that also
+# carries a `#` — truncating at that character loses the closing quotes.
+DOCSTRING_MARKER_TARGET = {
+    "calc.py": (
+        '"""Tiny calculator."""\n'
+        "\n"
+        "\n"
+        "def add(a, b):\n"
+        '    """Return the sum, TODO: explain # once the spec lands."""\n'
         "    return a + b\n"
     ),
     "tests/__init__.py": "",
@@ -246,6 +291,185 @@ class TestResolveErrors(unittest.TestCase):
             "--out", os.path.join(self.tmp, "o", "resolution.md")])
         self.assertEqual(proc.returncode, helpers.USAGE_EXIT,
                          proc.stdout + proc.stderr)
+
+
+class TestResolveSyntaxPr5(unittest.TestCase):
+    """Qodo PR#4 findings 2 and 3: the resolver only rewrites what it can
+    rewrite safely, and leaves the rest open for a human.
+
+    A finding whose location is not a complete simple assignment (a
+    parameter default, a keyword argument followed by a comma) is not
+    rewritten: replacing its whole line would delete a function header or
+    an argument separator. A marker that sits inside a docstring is not a
+    comment either — truncating at its first ``#`` would cut the docstring
+    in half.
+    """
+
+    def setUp(self):
+        self.tmp = helpers.tmpdir(self)
+
+    def _resolve(self, files, findings):
+        target = helpers.make_target(os.path.join(self.tmp, "target"), files)
+        review = helpers.make_review(self.tmp, findings)
+        proc, path = _run_resolve(self.tmp, review, target)
+        with open(path) as fh:
+            resolution = fh.read()
+        with open(os.path.join(target, "calc.py")) as fh:
+            code = fh.read()
+        return proc, code, resolution
+
+    def test_secret_in_a_parameter_default_is_left_open_pr5_finding_2(self):
+        # The secret is the default value of the `password` parameter: the
+        # header itself is the line the finding points at.
+        proc, code, resolution = self._resolve(
+            SECRET_DEFAULT_TARGET,
+            [helpers.finding("High", file="calc.py", line=4,
+                             message="hardcoded secret assigned to 'password'")])
+        self.assertEqual(proc.returncode, helpers.FAILURE_EXIT,
+                         proc.stdout + proc.stderr)
+        ast.parse(code)  # the file is still valid Python
+        self.assertIn("def connect(password=", code,
+                      "the resolver deleted a function header")
+        self.assertIn("hunter2hunter2", code)
+        self.assertIn("UNFIXABLE automatically", resolution)
+
+    def test_secret_in_a_multiline_keyword_argument_is_left_open_pr5_finding_2(self):
+        proc, code, resolution = self._resolve(
+            SECRET_KEYWORD_TARGET,
+            [helpers.finding("High", file="calc.py", line=6,
+                             message="hardcoded secret assigned to 'api_key'")])
+        self.assertEqual(proc.returncode, helpers.FAILURE_EXIT,
+                         proc.stdout + proc.stderr)
+        ast.parse(code)  # the lost comma would have made this unparsable
+        self.assertIn('api_key="supersecret123",', code,
+                      "the resolver dropped an argument separator")
+        self.assertIn("UNFIXABLE automatically", resolution)
+
+    def test_marker_inside_a_docstring_is_left_open_pr5_finding_3(self):
+        proc, code, resolution = self._resolve(
+            DOCSTRING_MARKER_TARGET,
+            [helpers.finding("Medium", file="calc.py", line=5,
+                             message="unresolved marker left in code: TODO")])
+        self.assertEqual(proc.returncode, helpers.FAILURE_EXIT,
+                         proc.stdout + proc.stderr)
+        ast.parse(code)  # the closing quotes survived
+        self.assertIn('"""Return the sum, TODO: explain # once the spec lands."""',
+                      code, "the resolver truncated a docstring")
+        self.assertIn("UNFIXABLE automatically", resolution)
+
+    def test_secret_finding_beyond_the_file_is_left_open_pr5(self):
+        # A finding whose line is past the end of the file cannot be fixed:
+        # the resolver reports it and leaves the code untouched.
+        target = helpers.make_target(
+            os.path.join(self.tmp, "far-target"), SECRET_TARGET)
+        with open(os.path.join(target, "calc.py")) as _fh:
+            before = _fh.read()
+        review = helpers.make_review(self.tmp, [
+            helpers.finding("High", file="calc.py", line=99,
+                            message="hardcoded secret assigned to 'api_key'")])
+        proc, path = _run_resolve(self.tmp, review, target)
+        self.assertEqual(proc.returncode, helpers.FAILURE_EXIT,
+                         proc.stdout + proc.stderr)
+        with open(os.path.join(target, "calc.py")) as _fh:
+            self.assertEqual(_fh.read(), before)
+        with open(path) as fh:
+            self.assertIn("UNFIXABLE automatically", fh.read())
+
+    def test_marker_finding_beyond_the_file_is_left_open_pr5(self):
+        target = helpers.make_target(
+            os.path.join(self.tmp, "far-target"), TODO_TARGET)
+        with open(os.path.join(target, "calc.py")) as _fh:
+            before = _fh.read()
+        review = helpers.make_review(self.tmp, [
+            helpers.finding("Medium", file="calc.py", line=99,
+                            message="unresolved marker left in code: TODO")])
+        proc, path = _run_resolve(self.tmp, review, target)
+        self.assertEqual(proc.returncode, helpers.FAILURE_EXIT,
+                         proc.stdout + proc.stderr)
+        with open(os.path.join(target, "calc.py")) as _fh:
+            self.assertEqual(_fh.read(), before)
+        with open(path) as fh:
+            self.assertIn("UNFIXABLE automatically", fh.read())
+
+    def test_marker_at_the_end_of_a_code_line_is_fixed_pr5(self):
+        # The marker sits in a trailing comment of a real statement: only
+        # the comment goes, the statement stays.
+        target = helpers.make_target(os.path.join(self.tmp, "inline-target"), {
+            "calc.py": (
+                '"""Tiny calculator."""\n'
+                "\n"
+                "\n"
+                "def add(a, b):\n"
+                "    return a + b  # TODO: drop the comment\n"
+            ),
+            "tests/__init__.py": "",
+        })
+        review = helpers.make_review(self.tmp, [
+            helpers.finding("Medium", file="calc.py", line=5,
+                            message="unresolved marker left in code: TODO")])
+        proc, _path = _run_resolve(self.tmp, review, target)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        with open(os.path.join(target, "calc.py")) as fh:
+            code = fh.read()
+        self.assertEqual(code, (
+            '"""Tiny calculator."""\n'
+            "\n"
+            "\n"
+            "def add(a, b):\n"
+            "    return a + b\n"))
+        ast.parse(code)
+
+    def test_marker_on_a_line_that_is_no_comment_is_left_open_pr5(self):
+        # A marker reported on a plain code line (line 6 of the fixture, the
+        # `return`) is not a comment: the resolver refuses to guess.
+        target = helpers.make_target(
+            os.path.join(self.tmp, "plain-target"), TODO_TARGET)
+        with open(os.path.join(target, "calc.py")) as _fh:
+            before = _fh.read()
+        review = helpers.make_review(self.tmp, [
+            helpers.finding("Medium", file="calc.py", line=6,
+                            message="unresolved marker left in code: TODO")])
+        proc, path = _run_resolve(self.tmp, review, target)
+        self.assertEqual(proc.returncode, helpers.FAILURE_EXIT,
+                         proc.stdout + proc.stderr)
+        with open(os.path.join(target, "calc.py")) as _fh:
+            self.assertEqual(_fh.read(), before)
+        with open(path) as fh:
+            self.assertIn("UNFIXABLE automatically", fh.read())
+
+    def test_simple_secret_assignment_is_still_fixed_pr5_finding_2(self):
+        proc, code, _resolution = self._resolve(
+            SECRET_TARGET,
+            [helpers.finding("High", file="calc.py", line=3,
+                             message="hardcoded secret assigned to 'api_key'")])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertNotIn("supersecret123", code)
+        self.assertIn("os.environ.get", code)
+        ast.parse(code)
+
+    def test_secret_assignment_with_a_trailing_comment_is_still_fixed_pr5_finding_2(self):
+        target = helpers.make_target(os.path.join(self.tmp, "commented-target"), {
+            "calc.py": (
+                '"""Tiny calculator."""\n'
+                "\n"
+                'api_key = "supersecret123"  # rotated 2026-12-03\n'
+                "\n"
+                "\n"
+                "def add(a, b):\n"
+                "    return a + b\n"
+            ),
+            "tests/__init__.py": "",
+        })
+        review = helpers.make_review(self.tmp, [
+            helpers.finding("High", file="calc.py", line=3,
+                            message="hardcoded secret assigned to 'api_key'")])
+        proc, _path = _run_resolve(self.tmp, review, target)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        with open(os.path.join(target, "calc.py")) as fh:
+            code = fh.read()
+        self.assertNotIn("supersecret123", code)
+        self.assertIn("os.environ.get", code)
+        ast.parse(code)
 
 
 if __name__ == "__main__":

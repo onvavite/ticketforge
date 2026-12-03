@@ -2,6 +2,10 @@
 
 Fixes valid High/Medium findings, re-reviews after each attempt, and
 rewrites the review file in place so `gate` sees the post-fix state.
+Only the shapes a resolver can rewrite safely are fixed: a finding whose
+location is not a complete simple assignment, or whose marker sits inside
+a docstring, is left open for a human instead of being rewritten into
+broken source.
 """
 
 from __future__ import annotations
@@ -11,24 +15,37 @@ import sys
 from pathlib import Path
 
 from .common import TicketForgeError, UsageError, read_json, write_json
-from .review import review_target
+from .review import docstring_line_numbers, review_target
 
 MAX_ATTEMPTS = 3
+# A whole line that is nothing but `name = "literal"` (plus a trailing
+# comment). Anything else on the line — a `def`, a call, a comma — makes
+# the line part of a larger statement, and rewriting it would corrupt it.
+SECRET_LINE_RE = re.compile(
+    r"(?P<indent>[ \t]*)(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*"
+    r"(?P<quote>['\"])(?P<value>[^'\"]{8,})(?P=quote)[ \t]*(?:#[^\n]*)?"
+)
 
 
 def _fix_secret(path: Path, line_no: int) -> bool:
-    lines = path.read_text(encoding="utf-8").splitlines()
+    """Move a hardcoded secret to the environment, when the line is one.
+
+    The reported line must be a complete simple assignment: a parameter
+    default, a keyword argument followed by a comma, or a value continued
+    on the next line belongs to a larger statement, so replacing the line
+    would delete a function header or an argument separator. Those are left
+    for a human, not rewritten.
+    """
+    text = path.read_text(encoding="utf-8")
+    lines = text.splitlines()
     if line_no < 1 or line_no > len(lines):
         return False
-    line = lines[line_no - 1]
-    m = re.search(
-        r"""(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?P<q>['"])[^'"]{8,}(?P=q)""", line
-    )
+    m = SECRET_LINE_RE.fullmatch(lines[line_no - 1])
     if not m:
         return False
     var = m.group("name")
     env_name = re.sub(r"(?<!^)(?=[A-Z])", "_", var).upper()
-    indent = re.match(r"^(\s*)", line).group(1)
+    indent = m.group("indent")
     lines[line_no - 1] = (
         f'{indent}{var} = os.environ.get("{env_name}", "")  '
         f"# TicketForge: secret moved to environment"
@@ -41,17 +58,28 @@ def _fix_secret(path: Path, line_no: int) -> bool:
 
 
 def _fix_todo(path: Path, line_no: int) -> bool:
-    lines = path.read_text(encoding="utf-8").splitlines()
+    """Remove a marker left in a comment line.
+
+    A marker that sits inside a docstring is not a comment: truncating the
+    line at its first ``#`` would cut the docstring in half (and a
+    single-line docstring would lose its closing quotes), so those lines
+    are left for a human.
+    """
+    text = path.read_text(encoding="utf-8")
+    lines = text.splitlines()
     if line_no < 1 or line_no > len(lines):
+        return False
+    if line_no in docstring_line_numbers(text):
         return False
     line = lines[line_no - 1]
     stripped = line.strip()
     if stripped.startswith("#"):
         del lines[line_no - 1]
     elif "#" in line:
+        # The line carries code before the marker: only the marker goes. (A
+        # line whose text before the `#` were blank would already have been
+        # a comment line above, so there is never an empty line to drop.)
         lines[line_no - 1] = line.split("#", 1)[0].rstrip()
-        if not lines[line_no - 1].strip():
-            del lines[line_no - 1]
     else:
         return False
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
